@@ -1,0 +1,978 @@
+import { describe, expect, it } from "vitest";
+import type { GestureEvent, GestureStepResult } from "../../engines/gestures/gestureEngine";
+import { createFireballContext, FIREBALL, reduceFireball } from "../../engines/effects/fireball";
+import { GHOST } from "../../engines/effects/ghost";
+import { createShieldContext, reduceShield } from "../../engines/effects/shield";
+import { GESTURE } from "../../engines/gestures/constants";
+import {
+  createGestureState,
+  flushGesturesOnResume,
+  type GestureState,
+} from "../../engines/gestures/gestureEngine";
+import { QUALITY } from "../../engines/quality/qualityController";
+import { RENDER_TIMING } from "../../engines/render/renderTiming";
+import type { NormalizedPoint, TrackedHandObservation } from "../../engines/tracking/types";
+import type { RenderInput } from "../../engines/render/effectVisual";
+import type { ProcessFrameStatus, TrackingModel } from "../../engines/tracking/trackingEngine";
+import { describeCameraStatus } from "./cameraStatus";
+import {
+  describeCaptureStatus,
+  describeTracking,
+  PAUSED_STATE_LABEL,
+  PAUSED_STATE_MESSAGE,
+} from "./captureStatus";
+import {
+  createEffectContexts,
+  createPlaygroundOrchestrator,
+  fireballLockOf,
+  routeGestureEvents,
+  type ActiveEffectId,
+  type OrchestratorRender,
+  type OrchestratorTracking,
+} from "./orchestrator";
+
+/** Records `request`/`cancel` and runs callbacks only when the test flushes. */
+function createFrames() {
+  let nextHandle = 1;
+  const pending = new Map<number, (time: number) => void>();
+  let requested = 0;
+  let cancelled = 0;
+  return {
+    host: {
+      request(callback: (time: number) => void): number {
+        requested += 1;
+        const handle = nextHandle++;
+        pending.set(handle, callback);
+        return handle;
+      },
+      cancel(handle: number): void {
+        if (pending.delete(handle)) cancelled += 1;
+      },
+    },
+    /** Runs every pending callback once, like one browser animation frame. */
+    flush(time = 0): void {
+      const callbacks = [...pending.values()];
+      pending.clear();
+      for (const cb of callbacks) cb(time);
+    },
+    get pendingCount() {
+      return pending.size;
+    },
+    get requested() {
+      return requested;
+    },
+    get cancelled() {
+      return cancelled;
+    },
+  };
+}
+
+/** A hand the tracking stand-in reports on every hand inference. */
+interface ScriptedHand {
+  readonly handId: number;
+  readonly points: readonly NormalizedPoint[];
+}
+
+function createTracking(options: { failLoad?: boolean; hands?: () => readonly ScriptedHand[] } = {}) {
+  const loaded = new Set<TrackingModel>();
+  const calls = { pause: 0, resume: 0, processFrame: [] as TrackingModel[], cancelPendingLoads: 0 };
+  let paused = false;
+  // Like the real engine: hands are published by a hand inference and cleared by pause.
+  let latestHands: TrackedHandObservation[] = [];
+  const tracking: OrchestratorTracking = {
+    async setActiveModels(models) {
+      if (options.failLoad) throw new Error("load failed");
+      for (const m of models) loaded.add(m);
+    },
+    getLoadedModels: () => (["face", "hand"] as TrackingModel[]).filter((m) => loaded.has(m)),
+    cancelPendingLoads() {
+      calls.cancelPendingLoads += 1;
+    },
+    processFrame(model, _video, timestampMs): ProcessFrameStatus {
+      calls.processFrame.push(model);
+      if (paused) return "paused";
+      if (!loaded.has(model)) return "not-loaded";
+      if (model === "hand" && options.hands) {
+        latestHands = options.hands().map((h) => ({
+          handId: h.handId,
+          landmarks: h.points,
+          smoothed: h.points,
+          handedness: { categoryName: "Right", score: 1 },
+          lastSeenAt: timestampMs,
+        }));
+      }
+      return "ran";
+    },
+    getLatestHands: () => ({ hands: latestHands, producedAt: Number.NEGATIVE_INFINITY }),
+    getLatestFace: () => ({ face: null, producedAt: Number.NEGATIVE_INFINITY }),
+    drainExpiredHandIds: () => [],
+    pause() {
+      calls.pause += 1;
+      paused = true;
+      latestHands = [];
+    },
+    resume() {
+      calls.resume += 1;
+      paused = false;
+    },
+  };
+  return { tracking, calls };
+}
+
+function createRender(options: { throwOnRender?: () => boolean } = {}) {
+  const calls = { pause: 0, resume: 0, renders: [] as { nowMs: number; deltaMs: number }[], tiers: [] as string[] };
+  const render: OrchestratorRender = {
+    render(input: RenderInput, deltaMs: number) {
+      if (options.throwOnRender?.()) throw new Error("render failed");
+      calls.renders.push({ nowMs: input.nowMs, deltaMs });
+    },
+    pause() {
+      calls.pause += 1;
+    },
+    resume() {
+      calls.resume += 1;
+    },
+    setRenderScale() {},
+    setQualityTier(name) {
+      calls.tiers.push(name);
+    },
+  };
+  return { render, calls };
+}
+
+/** A `<video>` stand-in whose frame advances on demand. */
+function createVideo() {
+  const video = { currentTime: 0, readyState: 4, videoWidth: 640, videoHeight: 480 };
+  return { element: video as unknown as HTMLVideoElement, advance: () => (video.currentTime += 1 / 30) };
+}
+
+function setup(
+  options: {
+    hidden?: boolean;
+    failLoad?: boolean;
+    throwOnRender?: () => boolean;
+    hands?: () => readonly ScriptedHand[];
+    activeEffect?: ActiveEffectId;
+  } = {},
+) {
+  let time = 1000;
+  let hidden = options.hidden ?? false;
+  const frames = createFrames();
+  const t = createTracking({ failLoad: options.failLoad, hands: options.hands });
+  const r = createRender({ throwOnRender: options.throwOnRender });
+  const video = createVideo();
+  const orchestrator = createPlaygroundOrchestrator({
+    tracking: t.tracking,
+    render: r.render,
+    frames: frames.host,
+    now: () => time,
+    isPageHidden: () => hidden,
+    activeEffect: options.activeEffect,
+  });
+  return {
+    orchestrator,
+    frames,
+    tracking: t.calls,
+    render: r.calls,
+    video,
+    /** Advances the clock and the video, then runs one animation frame. */
+    frame(ms = 33) {
+      time += ms;
+      video.advance();
+      frames.flush(time);
+    },
+    advanceClock(ms: number) {
+      time += ms;
+    },
+    setHidden(value: boolean) {
+      hidden = value;
+      orchestrator.setPageHidden(value);
+    },
+  };
+}
+
+const flushPromises = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+describe("single animation-frame loop (6.2, design Runtime loop ownership)", () => {
+  it("keeps exactly one frame registered and renders once per frame", async () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    expect(s.orchestrator.getSnapshot().phase).toBe("running");
+    expect(s.frames.pendingCount).toBe(1);
+
+    await flushPromises(); // model load resolves
+    expect(s.orchestrator.getSnapshot().models).toBe("ready");
+
+    for (let i = 0; i < 5; i++) {
+      s.frame();
+      expect(s.frames.pendingCount).toBe(1);
+    }
+    expect(s.render.renders).toHaveLength(5);
+    // First delta after start is 0; later ones are the measured frame gap.
+    expect(s.render.renders.map((c) => c.deltaMs)).toEqual([0, 33, 33, 33, 33]);
+    expect(s.tracking.processFrame.every((m) => m === "hand")).toBe(true);
+    expect(s.tracking.processFrame.length).toBeGreaterThan(0);
+  });
+
+  it("does not register a second frame when start is called again", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.orchestrator.start(s.video.element);
+    expect(s.frames.requested).toBe(1);
+    expect(s.frames.pendingCount).toBe(1);
+  });
+
+  it("passes a clamped delta after a long gap", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    s.frame(5000);
+    expect(s.render.renders.at(-1)!.deltaMs).toBe(RENDER_TIMING.MAX_DELTA_MS);
+  });
+});
+
+describe("visibility fan-out (6.6, 6.7, 6.15, 6.16)", () => {
+  it("pauses tracking and rendering on hide and resumes them on show", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    const rendersBefore = s.render.renders.length;
+    const resumesBefore = { tracking: s.tracking.resume, render: s.render.resume };
+
+    s.setHidden(true);
+    const paused = s.orchestrator.getSnapshot();
+    expect(paused.phase).toBe("paused");
+    expect(paused.compositeMayBeFrozen).toBe(true);
+    expect(s.frames.pendingCount).toBe(0);
+    expect(s.tracking.pause).toBe(1);
+    expect(s.render.pause).toBe(1);
+
+    // No tracking or rendering while hidden, even if a stray frame flush happens.
+    s.frame();
+    s.frame();
+    expect(s.render.renders.length).toBe(rendersBefore);
+
+    s.setHidden(false);
+    const resumed = s.orchestrator.getSnapshot();
+    expect(resumed.phase).toBe("running");
+    expect(resumed.compositeMayBeFrozen).toBe(false);
+    expect(resumed.pausedNotice).toBe(true);
+    expect(s.tracking.resume).toBe(resumesBefore.tracking + 1);
+    expect(s.render.resume).toBe(resumesBefore.render + 1);
+    expect(s.frames.pendingCount).toBe(1);
+
+    s.frame();
+    expect(s.render.renders.length).toBe(rendersBefore + 1);
+
+    s.orchestrator.dismissPausedNotice();
+    expect(s.orchestrator.getSnapshot().pausedNotice).toBe(false);
+  });
+
+  it("starts the first frame after resume with a zero delta, not the hidden duration", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    s.setHidden(true);
+    s.advanceClock(60_000);
+    s.setHidden(false);
+    s.frame();
+    expect(s.render.renders.at(-1)!.deltaMs).toBe(0);
+  });
+
+  it("enters the Paused_State directly when started while hidden", () => {
+    const s = setup({ hidden: true });
+    s.orchestrator.start(s.video.element);
+    expect(s.orchestrator.getSnapshot().phase).toBe("paused");
+    expect(s.frames.pendingCount).toBe(0);
+    expect(s.tracking.pause).toBe(1);
+    s.setHidden(false);
+    expect(s.orchestrator.getSnapshot().phase).toBe("running");
+    expect(s.frames.pendingCount).toBe(1);
+  });
+
+  it("ignores repeated hide events and visibility changes while idle", () => {
+    const s = setup();
+    s.setHidden(true);
+    s.setHidden(false);
+    expect(s.tracking.pause).toBe(0);
+    expect(s.frames.requested).toBe(0);
+
+    s.orchestrator.start(s.video.element);
+    s.setHidden(true);
+    s.setHidden(true);
+    expect(s.tracking.pause).toBe(1);
+    expect(s.render.pause).toBe(1);
+  });
+});
+
+describe("stop, errors and dispose", () => {
+  it("stop cancels the frame, cancels pending loads and returns effects to neutral", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.orchestrator.stop();
+    const snap = s.orchestrator.getSnapshot();
+    expect(snap.phase).toBe("idle");
+    expect(snap.models).toBe("idle");
+    expect(s.frames.pendingCount).toBe(0);
+    expect(s.frames.cancelled).toBe(1);
+    expect(s.tracking.cancelPendingLoads).toBe(1);
+    // Stop pauses tracking so no landmarks survive into a restart.
+    expect(s.tracking.pause).toBe(1);
+    const effects = s.orchestrator.getEffects();
+    expect(effects.fireball.state).toBe("idle");
+    expect(effects.ghost.state).toBe("neutral");
+    expect(effects.shield.state).toBe("lowered");
+
+    // A hide after stop does not pause anything again (the camera is already off).
+    s.setHidden(true);
+    expect(s.tracking.pause).toBe(1);
+    expect(s.render.pause).toBe(0);
+  });
+
+  it("stop while paused clears the Paused_State and a later start runs again", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.setHidden(true);
+    s.orchestrator.stop();
+    expect(s.orchestrator.getSnapshot().compositeMayBeFrozen).toBe(false);
+    s.setHidden(false);
+    s.orchestrator.start(s.video.element);
+    expect(s.orchestrator.getSnapshot().phase).toBe("running");
+    expect(s.tracking.resume).toBeGreaterThan(0);
+    expect(s.frames.pendingCount).toBe(1);
+  });
+
+  it("stops the loop and reports an error when a tick throws, and recovers on restart", () => {
+    let fail = false;
+    const s = setup({ throwOnRender: () => fail });
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    fail = true;
+    s.frame();
+    const snap = s.orchestrator.getSnapshot();
+    expect(snap.phase).toBe("error");
+    expect(snap.error?.kind).toBe("tick-failed");
+    expect(s.frames.pendingCount).toBe(0);
+
+    fail = false;
+    s.orchestrator.stop();
+    s.orchestrator.start(s.video.element);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "running", error: null });
+    s.frame();
+    expect(s.frames.pendingCount).toBe(1);
+  });
+
+  it("reports a model-load failure without stopping the loop", async () => {
+    const s = setup({ failLoad: true });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    expect(s.orchestrator.getSnapshot().models).toBe("error");
+    s.frame();
+    expect(s.orchestrator.getSnapshot().phase).toBe("running");
+    expect(s.render.renders).toHaveLength(1);
+  });
+
+  it("ignores a model load that settles after stop", async () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.orchestrator.stop();
+    await flushPromises();
+    expect(s.orchestrator.getSnapshot().models).toBe("idle");
+  });
+
+  it("dispose cancels the frame and turns later calls into no-ops", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.orchestrator.dispose();
+    expect(s.frames.pendingCount).toBe(0);
+    s.orchestrator.start(s.video.element);
+    s.setHidden(true);
+    expect(s.frames.pendingCount).toBe(0);
+    expect(s.tracking.pause).toBe(0);
+    expect(s.orchestrator.getSnapshot().phase).toBe("disposed");
+  });
+
+  it("publishes snapshots only when a UI-meaningful field changes", () => {
+    const s = setup();
+    const seen: string[] = [];
+    s.orchestrator.subscribe((snap) => seen.push(snap.phase));
+    s.orchestrator.start(s.video.element);
+    const count = seen.length;
+    s.frame();
+    s.frame();
+    s.frame();
+    expect(seen.length).toBe(count);
+  });
+});
+
+// Synthetic hand (same construction as gestureEngine.test.ts): wrist at origin, fingers +y, palm units.
+type Shape = { fingers: [boolean, boolean, boolean, boolean]; thumbOut: boolean };
+const OPEN_PALM: Shape = { fingers: [true, true, true, true], thumbOut: true };
+const SHIELD_POSE: Shape = { fingers: [true, true, true, true], thumbOut: false };
+const VICTORY: Shape = { fingers: [true, true, false, false], thumbOut: false };
+const FIST: Shape = { fingers: [false, false, false, false], thumbOut: false };
+const MCP: ReadonlyArray<readonly [number, number]> = [
+  [-0.3, 0.95],
+  [0, 1],
+  [0.25, 0.95],
+  [0.48, 0.85],
+];
+function handPoints(shape: Shape, cx = 0.5): NormalizedPoint[] {
+  const local: Array<[number, number]> = Array.from({ length: 21 }, () => [0, 0] as [number, number]);
+  local[1] = [-0.2, 0.2];
+  local[2] = [-0.4, 0.4];
+  local[3] = shape.thumbOut ? [-0.55, 0.6] : [-0.15, 0.5];
+  local[4] = shape.thumbOut ? [-0.7, 0.8] : [0.1, 0.55];
+  MCP.forEach(([mx, my], f) => {
+    const base = 5 + f * 4;
+    local[base] = [mx, my];
+    if (shape.fingers[f]) {
+      local[base + 1] = [mx, my + 0.45];
+      local[base + 2] = [mx, my + 0.73];
+      local[base + 3] = [mx, my + 0.98];
+    } else {
+      local[base + 1] = [mx, my + 0.35];
+      local[base + 2] = [mx, my + 0.1];
+      local[base + 3] = [mx * 0.8, 0.6];
+    }
+  });
+  return local.map(([x, y]) => ({ x: cx + x * 0.2, y: 0.7 - y * 0.2, z: 0 }));
+}
+
+/** Frames needed to hold a pose past `GESTURE.MIN_HOLD_MS` at 33 ms per frame, with margin. */
+const HOLD_FRAMES = Math.ceil(GESTURE.MIN_HOLD_MS / 33) + 2;
+
+describe("Timing_Baseline reset on resume (6.11-6.13)", () => {
+  const HIDDEN_MS = 60_000;
+
+  it("keeps effect time continuous across the pause and starts with a zero delta", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    s.frame();
+    const before = s.render.renders.at(-1)!.nowMs;
+    s.setHidden(true);
+    s.advanceClock(HIDDEN_MS);
+    s.setHidden(false);
+    s.frame(33);
+    s.frame(33);
+    const [first, second] = s.render.renders.slice(-2);
+    expect(first).toEqual({ nowMs: before + 33, deltaMs: 0 });
+    expect(second).toEqual({ nowMs: before + 66, deltaMs: 33 });
+  });
+
+  it("does not complete a pending hold from paused time: a held pose needs a fresh full hold", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
+    // Pending, not yet active: shorter than the minimum hold.
+    s.frame();
+    s.frame();
+    s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+
+    s.setHidden(true);
+    s.advanceClock(HIDDEN_MS);
+    s.setHidden(false);
+    // The same hand id keeps the pose after resume; one frame is far below a full hold.
+    s.frame();
+    s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "summoned", lockedHandId: 1 });
+  });
+
+  it("cancels a Gesture_Driven_Sequence and lowers a gesture-raised Shield on resume, with no new start", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM, 0.3) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    hands = [{ handId: 1, points: handPoints(FIST, 0.3) }, { handId: 2, points: handPoints(SHIELD_POSE, 0.7) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "charging", lockedHandId: 1 });
+    expect(s.orchestrator.getEffects().shield).toMatchObject({ state: "raised", raisedBy: "gesture", raisedByHandId: 2 });
+
+    s.setHidden(true);
+    s.advanceClock(HIDDEN_MS);
+    s.setHidden(false);
+    // Ended by the resume itself, before any frame, through the normal hand-lost routing.
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "idle", sequenceKind: "none" });
+    expect(s.orchestrator.getEffects().shield.state).toBe("lowered");
+
+    // The poses are still held after resume: nothing starts on the first frames.
+    s.frame();
+    s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+    expect(s.orchestrator.getEffects().shield.state).toBe("lowered");
+  });
+
+  it("continues a released Fireball's flight from where it was paused", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    for (const shape of [OPEN_PALM, FIST, OPEN_PALM]) {
+      hands = [{ handId: 1, points: handPoints(shape) }];
+      for (let i = 0; i < HOLD_FRAMES; i++) {
+        s.frame();
+        if (s.orchestrator.getEffects().fireball.state === "released") break;
+      }
+    }
+    const released = s.orchestrator.getEffects().fireball;
+    expect(released.state).toBe("released");
+    const elapsedBefore = s.render.renders.at(-1)!.nowMs - released.enteredAt;
+    expect(elapsedBefore).toBeLessThan(FIREBALL.FLIGHT_DURATION_MS);
+
+    s.setHidden(true);
+    s.advanceClock(HIDDEN_MS);
+    s.setHidden(false);
+    s.frame();
+    const after = s.orchestrator.getEffects().fireball;
+    expect(after.state).toBe("released");
+    expect(s.render.renders.at(-1)!.nowMs - after.enteredAt).toBe(elapsedBefore + 33);
+  });
+
+  it("makes no quality stage change from the paused interval", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    const tier = s.orchestrator.getSnapshot().qualityTier;
+    const tierCalls = s.render.tiers.length;
+    // 10 FPS (below the degrade threshold) for less than the degrade window.
+    const slowFrames = Math.floor((QUALITY.DEGRADE_WINDOW_MS - 500) / 100);
+    for (let i = 0; i < slowFrames; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot().qualityTier).toBe(tier);
+
+    s.setHidden(true);
+    s.advanceClock(HIDDEN_MS);
+    s.setHidden(false);
+    for (let i = 0; i < 5; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot().qualityTier).toBe(tier);
+    expect(s.render.tiers.length).toBe(tierCalls);
+
+    // A full slow window measured after resume still degrades normally.
+    for (let i = 0; i < (QUALITY.DEGRADE_WINDOW_MS + 2000) / 100; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot().qualityTier).not.toBe(tier);
+  });
+
+  it("leaves a Manual_Sequence and a manual Shield untouched by the resume flush", () => {
+    // A hand tracked before the pause with an active openPalm, while the Fireball runs a Manual_Sequence.
+    const gesture: GestureState = {
+      recentLock: null,
+      perHand: {
+        1: {
+          lastSampleAt: 100,
+          poseHold: {
+            openPalm: { active: true, pendingSince: null },
+            fist: { active: false, pendingSince: null },
+            victory: { active: false, pendingSince: null },
+            shieldPose: { active: true, pendingSince: null },
+          },
+        },
+      },
+    };
+    const manualFireball = reduceFireball(createFireballContext(), {
+      type: "fallback",
+      action: "summon",
+      now: 50,
+    }).context;
+    const manualShield = reduceShield(createShieldContext(), { type: "fallback", action: "toggle", now: 50 }).context;
+    const effects = { ...createEffectContexts(), fireball: manualFireball, shield: manualShield };
+    const step = flushGesturesOnResume(gesture, "spell", 200);
+    const next = routeGestureEvents(effects, step, fireballLockOf(manualFireball), manualFireball.state);
+    expect(step.events.map((e) => e.type)).toEqual(["gesture-end", "gesture-end", "hand-lost"]);
+    expect(next.fireball).toBe(manualFireball);
+    expect(next.shield).toBe(manualShield);
+  });
+});
+
+describe("routeGestureEvents (gestureEngine.ts Fireball routing)", () => {
+  const step = (events: GestureEvent[], fireballCandidate: number | null = null): GestureStepResult => ({
+    state: createGestureState(),
+    events,
+    fireballCandidate,
+  });
+  const start = (pose: "openPalm" | "fist" | "shieldPose" | "victory", handId: number, now = 10): GestureEvent => ({
+    type: "gesture-start",
+    pose,
+    handId,
+    now,
+  });
+
+  it("summons only from the Fireball candidate while idle and unlocked", () => {
+    const effects = createEffectContexts();
+    const lock = fireballLockOf(effects.fireball);
+    expect(lock).toBeNull();
+    const ignored = routeGestureEvents(effects, step([start("openPalm", 2)], 1), lock, "idle");
+    expect(ignored).toBe(effects);
+    const summoned = routeGestureEvents(effects, step([start("openPalm", 1)], 1), lock, "idle");
+    expect(summoned.fireball).toMatchObject({ state: "summoned", lockedHandId: 1, sequenceKind: "gesture" });
+  });
+
+  it("forwards only the Locked_Hand's events during a gesture sequence", () => {
+    const summoned = routeGestureEvents(createEffectContexts(), step([start("openPalm", 1)], 1), null, "idle");
+    const lock = fireballLockOf(summoned.fireball);
+    const other = routeGestureEvents(summoned, step([start("fist", 2, 20)]), lock, "summoned");
+    expect(other.fireball.state).toBe("summoned");
+    const charged = routeGestureEvents(summoned, step([start("fist", 1, 20)]), lock, "summoned");
+    expect(charged.fireball.state).toBe("charging");
+  });
+
+  it("sends shieldPose to Shield, victory to Ghost and hand-lost to Fireball and Shield", () => {
+    const summoned = routeGestureEvents(createEffectContexts(), step([start("openPalm", 1)], 1), null, "idle");
+    const lock = fireballLockOf(summoned.fireball);
+    const next = routeGestureEvents(
+      summoned,
+      step([start("shieldPose", 2, 20), start("victory", 3, 20), { type: "hand-lost", handId: 1, now: 30 }]),
+      lock,
+      "summoned",
+    );
+    expect(next.shield).toMatchObject({ state: "raised", raisedByHandId: 2 });
+    expect(next.ghost.victoryHands).toEqual([3]);
+    // Losing the Locked_Hand cancels the gesture sequence.
+    expect(next.fireball).toMatchObject({ state: "idle", lockedHandId: null, sequenceKind: "none" });
+  });
+});
+
+describe("describeCaptureStatus (6.14)", () => {
+  it("words the Paused_State and the Stopped_State differently", () => {
+    const paused = describeCaptureStatus(describeCameraStatus("active", null), "active", "paused");
+    const stopped = describeCaptureStatus(describeCameraStatus("stopped", null), "stopped", "idle");
+    expect(paused.stateLabel).toBe(PAUSED_STATE_LABEL);
+    expect(paused.message).toBe(PAUSED_STATE_MESSAGE);
+    expect(paused.message).toContain("camera stays on");
+    expect(paused.canStop).toBe(true);
+    expect(stopped.stateLabel).toBe("Stopped");
+    expect(stopped.message).toContain("camera is stopped");
+    expect(stopped.message).not.toBe(paused.message);
+  });
+
+  it("describes tracking per loop phase and model status", () => {
+    const base = { activeEffect: "spell", models: "ready", tracked: false } as const;
+    expect(describeTracking({ ...base, phase: "idle" })).toBeNull();
+    expect(describeTracking({ ...base, phase: "paused" })).toBe("Tracking paused.");
+    expect(describeTracking({ ...base, phase: "running" })).toBe("No hand detected.");
+    expect(describeTracking({ ...base, phase: "running", tracked: true })).toBe("Hand tracked.");
+    expect(describeTracking({ ...base, phase: "running", models: "error" })).toContain("could not be loaded");
+  });
+
+  it("leaves the camera view unchanged outside the Paused_State", () => {
+    const active = describeCameraStatus("active", null);
+    expect(describeCaptureStatus(active, "active", "running")).toBe(active);
+  });
+});
+
+describe("effect switch resets the previous Effect (7.3, 8.9, 9.12, 10.6)", () => {
+  it("Spell → Ghost returns Fireball to idle and lowers the Shield; held poses start nothing", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM, 0.3) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    hands = [{ handId: 1, points: handPoints(FIST, 0.3) }, { handId: 2, points: handPoints(SHIELD_POSE, 0.7) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("charging");
+    expect(s.orchestrator.getEffects().shield.state).toBe("raised");
+
+    s.orchestrator.setActiveEffect("ghost");
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "idle", sequenceKind: "none", lockedHandId: null });
+    expect(s.orchestrator.getEffects().shield.state).toBe("lowered");
+    expect(s.orchestrator.getSnapshot().activeEffect).toBe("ghost");
+
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().ghost.state).toBe("neutral");
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+  });
+
+  it("Ghost → Spell resets a transformed Ghost to neutral, and a held victory needs a fresh hold after switching back", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands, activeEffect: "ghost" });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    hands = [{ handId: 1, points: handPoints(VICTORY) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().ghost.state).toBe("transformed");
+
+    s.orchestrator.setActiveEffect("spell");
+    expect(s.orchestrator.getEffects().ghost.state).toBe("neutral");
+    s.frame();
+    s.orchestrator.setActiveEffect("ghost");
+    s.frame();
+    s.frame();
+    expect(s.orchestrator.getEffects().ghost.state).toBe("neutral");
+  });
+});
+
+describe("large clock jumps (6.11-6.13, 17.15)", () => {
+  const TEN_MINUTES_MS = 10 * 60_000;
+
+  it("a 10-minute hidden interval yields a zero first delta, continuous effect time, no gesture-start and no quality change", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    const tier = s.orchestrator.getSnapshot().qualityTier;
+    const tierCalls = s.render.tiers.length;
+    // An Open_Palm pending for less than the minimum hold before the pause.
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
+    s.frame();
+    s.frame();
+    s.frame();
+    const before = s.render.renders.at(-1)!.nowMs;
+
+    s.setHidden(true);
+    s.advanceClock(TEN_MINUTES_MS);
+    s.setHidden(false);
+    s.frame(33);
+    s.frame(33);
+
+    const [first, second] = s.render.renders.slice(-2);
+    expect(first).toEqual({ nowMs: before + 33, deltaMs: 0 });
+    expect(second).toEqual({ nowMs: before + 66, deltaMs: 33 });
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "idle", sequenceKind: "none" });
+    expect(s.orchestrator.getSnapshot().qualityTier).toBe(tier);
+    expect(s.render.tiers.length).toBe(tierCalls);
+  });
+
+  it("the Quality_Controller never sees the 10-minute paused gap: slow time before and after does not add up to a degrade", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    const tier = s.orchestrator.getSnapshot().qualityTier;
+    const tierCalls = s.render.tiers.length;
+    // 10 FPS, below the degrade threshold, for just under one degrade window on each side of the pause.
+    const slowFrames = Math.floor((QUALITY.DEGRADE_WINDOW_MS - 500) / 100);
+    for (let i = 0; i < slowFrames; i++) s.frame(100);
+
+    s.setHidden(true);
+    s.advanceClock(TEN_MINUTES_MS);
+    s.setHidden(false);
+    for (let i = 0; i < slowFrames; i++) s.frame(100);
+
+    expect(s.orchestrator.getSnapshot().qualityTier).toBe(tier);
+    expect(s.render.tiers.length).toBe(tierCalls);
+    // Every delta after resume is a frame gap, never the paused interval.
+    expect(Math.max(...s.render.renders.map((r) => r.deltaMs))).toBeLessThanOrEqual(100);
+  });
+
+  it("a 10-minute stall without a visibility event (blocked main thread) clamps the delta and causes no quality change", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    const tier = s.orchestrator.getSnapshot().qualityTier;
+    const tierCalls = s.render.tiers.length;
+    // Healthy 30 FPS for more than one FPS window.
+    for (let i = 0; i < 60; i++) s.frame(33);
+
+    s.frame(TEN_MINUTES_MS);
+    expect(s.render.renders.at(-1)!.deltaMs).toBe(RENDER_TIMING.MAX_DELTA_MS);
+    expect(s.orchestrator.getSnapshot().phase).toBe("running");
+
+    // One near-zero FPS sample is not a sustained degrade window; healthy frames clear it.
+    for (let i = 0; i < (QUALITY.DEGRADE_WINDOW_MS + 2000) / 33; i++) s.frame(33);
+    expect(s.render.renders.at(-1)!.deltaMs).toBe(33);
+    expect(s.orchestrator.getSnapshot().qualityTier).toBe(tier);
+    expect(s.render.tiers.length).toBe(tierCalls);
+  });
+
+  it("after a 10-minute stall without a visibility event, a pose first shown after the stall still needs a full hold", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.frame();
+    s.frame();
+
+    s.frame(TEN_MINUTES_MS);
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
+    s.frame();
+    s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "summoned", lockedHandId: 1 });
+  });
+});
+
+describe("dispatchFallback (9.22, 11.2, 11.5, 11.7)", () => {
+  it("rejects without a camera loop and for another Effect's control", () => {
+    const s = setup();
+    expect(s.orchestrator.dispatchFallback("fireball.summon")).toBe(false);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+    s.orchestrator.start(s.video.element);
+    expect(s.orchestrator.dispatchFallback("ghost.toggle")).toBe(false);
+    expect(s.orchestrator.getEffects().ghost.state).toBe("neutral");
+  });
+
+  it("applies the same reducer transition as a direct reduce at the current effect time", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    const before = s.orchestrator.getEffects().fireball;
+    const nowMs = s.render.renders.at(-1)!.nowMs;
+    expect(s.orchestrator.dispatchFallback("fireball.summon")).toBe(true);
+    expect(s.orchestrator.getEffects().fireball).toEqual(
+      reduceFireball(before, { type: "fallback", action: "summon", now: nowMs }).context,
+    );
+    // An invalid action is rejected and changes nothing.
+    const summoned = s.orchestrator.getEffects();
+    expect(s.orchestrator.dispatchFallback("fireball.release")).toBe(false);
+    expect(s.orchestrator.getEffects()).toBe(summoned);
+  });
+
+  it("publishes state names and validity only when they change", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    const snapshots: unknown[] = [];
+    s.orchestrator.subscribe((snap) => snapshots.push(snap));
+    s.frame();
+    s.frame();
+    expect(snapshots).toHaveLength(0);
+
+    s.orchestrator.dispatchFallback("fireball.summon");
+    const snap = s.orchestrator.getSnapshot();
+    expect(snapshots).toHaveLength(1);
+    expect(snap.effectStates.fireball).toBe("summoned");
+    expect(Object.fromEntries(snap.fallback.map((f) => [f.id, f.valid]))).toEqual({
+      "fireball.summon": false,
+      "fireball.charge": true,
+      "fireball.release": false,
+      "fireball.cancel": true,
+      "shield.toggle": true,
+    });
+    s.frame();
+    expect(s.orchestrator.getSnapshot()).toBe(snap);
+  });
+
+  it("re-enables the Ghost toggle once its cooldown passes, without an action", () => {
+    const s = setup({ activeEffect: "ghost" });
+    s.orchestrator.start(s.video.element);
+    s.frame();
+    expect(s.orchestrator.dispatchFallback("ghost.toggle")).toBe(true);
+    const toggle = () => s.orchestrator.getSnapshot().fallback.find((f) => f.id === "ghost.toggle")!;
+    expect(toggle().valid).toBe(false);
+    s.frame(GHOST.TOGGLE_COOLDOWN_MS + 1);
+    expect(toggle().valid).toBe(true);
+    expect(s.orchestrator.dispatchFallback("ghost.returnToNeutral")).toBe(true);
+    expect(s.orchestrator.getSnapshot().effectStates.ghost).toBe("neutral");
+  });
+
+  it("runs a full Manual_Sequence while the tracking models failed to load", async () => {
+    const s = setup({ failLoad: true });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    expect(s.orchestrator.getSnapshot().models).toBe("error");
+    s.frame();
+    expect(s.orchestrator.dispatchFallback("fireball.summon")).toBe(true);
+    expect(s.orchestrator.dispatchFallback("fireball.charge")).toBe(true);
+    expect(s.orchestrator.dispatchFallback("fireball.release")).toBe(true);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("released");
+    s.frame(FIREBALL.FLIGHT_DURATION_MS);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("cooldown");
+    s.frame(FIREBALL.COOLDOWN_MS);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+    expect(s.orchestrator.dispatchFallback("shield.toggle")).toBe(true);
+    expect(s.orchestrator.getEffects().shield).toMatchObject({ state: "raised", raisedBy: "manual" });
+  });
+
+  it("converts a Gesture_Driven_Sequence to a Manual_Sequence that survives hand loss", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "summoned", sequenceKind: "gesture", lockedHandId: 1 });
+
+    expect(s.orchestrator.dispatchFallback("fireball.charge")).toBe(true);
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "charging", sequenceKind: "manual", lockedHandId: null });
+
+    // The formerly locked hand's gestures no longer drive the sequence.
+    hands = [{ handId: 1, points: handPoints(FIST) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
+    for (let i = 0; i < HOLD_FRAMES; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("charging");
+
+    // Hand loss well beyond the loss grace period does not cancel it.
+    hands = [];
+    const lossFrames = Math.ceil((GESTURE.LOSS_GRACE_MS * 3) / 33);
+    for (let i = 0; i < lossFrames; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "charging", sequenceKind: "manual" });
+
+    expect(s.orchestrator.dispatchFallback("fireball.release")).toBe(true);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("released");
+  });
+});
+
+describe("diagnostics collection (12.1, 12.2, 12.4, 6.11, 6.14)", () => {
+  it("records every tick without publishing, and measures after a full window", async () => {
+    const s = setup();
+    const published: unknown[] = [];
+    s.orchestrator.subscribe((snap) => published.push(snap));
+    expect(s.orchestrator.diagnostics.getSnapshot().captureState).toBe("idle");
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.frame(20);
+    const publishedAfterFirstFrame = published.length;
+    for (let i = 0; i < 60; i++) s.frame(20);
+    // Per-frame measurements never go through subscribe.
+    expect(published.length).toBe(publishedAfterFirstFrame);
+
+    const d = s.orchestrator.diagnostics.getSnapshot();
+    expect(d.captureState).toBe("active");
+    expect(d.renderFps).toBe(50);
+    expect(d.cameraFps).toBe(50);
+    expect(d.hand.required).toBe(true);
+    expect(d.hand.trackingHz).not.toBeNull();
+    expect(d.face.required).toBe(false);
+    expect(d.cameraResolution).toEqual({ width: 640, height: 480 });
+    expect(d.qualityTier).toBe(s.orchestrator.getSnapshot().qualityTier);
+    expect(s.orchestrator.diagnostics.getQualityTierHistory()).toHaveLength(1);
+  });
+
+  it("reports Paused, then resets every window on resume so paused time is excluded", async () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    for (let i = 0; i < 60; i++) s.frame(20);
+    expect(s.orchestrator.diagnostics.getSnapshot().renderFps).toBe(50);
+
+    s.setHidden(true);
+    expect(s.orchestrator.diagnostics.getSnapshot().captureState).toBe("paused");
+    s.advanceClock(10_000);
+    s.setHidden(false);
+    let d = s.orchestrator.diagnostics.getSnapshot();
+    expect(d.captureState).toBe("active");
+    expect(d.renderFps).toBeNull();
+
+    for (let i = 0; i < 51; i++) s.frame(20);
+    d = s.orchestrator.diagnostics.getSnapshot();
+    expect(d.renderFps).toBe(50);
+  });
+
+  it("reports Stopped after a stop and forgets the camera", async () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.orchestrator.setCameraSettings({ width: 1280, height: 720, frameRate: 30 });
+    await flushPromises();
+    s.frame(20);
+    s.orchestrator.stop();
+    const d = s.orchestrator.diagnostics.getSnapshot();
+    expect(d.captureState).toBe("stopped");
+    expect(d.cameraSettings).toBeNull();
+    expect(d.cameraResolution).toBeNull();
+    expect(d.renderFps).toBeNull();
+  });
+
+  it("reports error after a failing tick", () => {
+    const s = setup({ throwOnRender: () => true });
+    s.orchestrator.start(s.video.element);
+    s.frame(20);
+    expect(s.orchestrator.diagnostics.getSnapshot().captureState).toBe("error");
+  });
+});

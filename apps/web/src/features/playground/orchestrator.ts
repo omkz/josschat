@@ -1,0 +1,820 @@
+/**
+ * Playground orchestrator: the per-tick pipeline behind the single
+ * `requestAnimationFrame` loop (design "Runtime loop ownership", "Lifecycle
+ * interfaces", "Visibility and lifecycle"; Requirements 6.6, 6.7, 6.14-6.16).
+ *
+ * Framework-independent: no Svelte, no DOM globals. `Playground.svelte`
+ * constructs it with the real engines, `requestAnimationFrame` /
+ * `cancelAnimationFrame` and a page-visibility reader, owns the single
+ * `visibilitychange` listener and forwards it through `setPageHidden`, and
+ * mirrors `getSnapshot()` into runes. Loop state (video frame, landmarks,
+ * gesture and reducer contexts, quality windows) stays in this closure, never
+ * in Svelte state (Requirements 4.12, 6.2).
+ *
+ * Ownership rules:
+ * - At most one animation frame is registered at any time, and only here.
+ *   No engine schedules frames.
+ * - Pause and resume fan out to the Tracking_Engine and the Render_Engine
+ *   only. The orchestrator holds no Camera_Controller reference, so a page
+ *   hide can never stop camera tracks (Requirements 6.6, 6.15).
+ * - `stop()` is the user-visible stop path (camera stopped, lost or failed):
+ *   it cancels the frame and returns every effect reducer to neutral. Engine
+ *   disposal belongs to the owner of the engines (`Playground.svelte`).
+ *
+ * Tick order: scheduler (new-frame check, due models, inference) → gesture
+ * step → event routing into the Action_Reducers → Fireball timer tick →
+ * Quality_Controller → `Render_Engine.render`. A throw anywhere in a tick stops
+ * the loop and enters `phase: "error"` instead of silently losing the frame
+ * callback.
+ *
+ * Fallback_Controls (Requirements 11.2, 11.5, 11.7). `dispatchFallback` runs
+ * synchronously between frames at the current effect time and submits through
+ * `applyFallback` (fallbackAvailability.ts), which calls the same
+ * `reduceFireball` / `reduceGhost` / `reduceShield` entry points as
+ * `routeGestureEvents`. A manual Fireball action therefore converts a
+ * Gesture_Driven_Sequence to a Manual_Sequence exactly as the reducer table
+ * defines, and later hand loss is rejected by the reducer. Dispatch needs a
+ * camera loop but no tracking model.
+ *
+ * Effect selection (Requirements 4.2, 4.3, 7.2, 7.3, 15.2). Exactly one
+ * Active_Effect exists at any time; it starts as `options.activeEffect` or
+ * `DEFAULT_ACTIVE_EFFECT` and changes only through `setActiveEffect`, which
+ * runs synchronously between frames, in this order:
+ * 1. resets the previous Effect's Action_Reducers to neutral at the current
+ *    effect time (Fireball `reset`, Ghost `effectDeactivated`, Shield
+ *    `effectChanged`) and discards the gesture state, so no pending hold
+ *    timer can complete and no `gesture-start` results from the switch;
+ * 2. calls `visuals.activate(next)`, which disposes the previous Effect's
+ *    visuals and registers the new ones;
+ * 3. makes `next` the Active_Effect for the following tick and publishes it;
+ * 4. requests the new Effect's models from the Tracking_Engine, which
+ *    releases the models `next` does not need synchronously, keeps every
+ *    still-required model loaded without reloading it (the hand model shared
+ *    by Ghost and Spell) and loads the missing ones.
+ * No frame runs between these steps, so no tick sees a partial switch.
+ * Model loading is lazy: while no camera loop exists (`idle`) the switch only
+ * releases loaded models the new Effect does not need and loads nothing; the
+ * new Effect's models load on `start`. With a camera loop (`running`,
+ * `paused`, `error`) the new models load immediately and a load failure is
+ * published as `models: "error"`. A newly created task instance gets a fresh
+ * scheduler timestamp sequence; a retained one keeps its own.
+ *
+ * Effect time and the Timing_Baseline reset (Requirements 6.11-6.13). Every
+ * time value inside the loop (scheduler tick time and inference timestamps,
+ * so also observation `lastSeenAt`; gesture `now`; reducer `now`; quality
+ * windows and cooldown; `RenderInput.nowMs`) is "effect time": the injected
+ * clock minus the total time spent in the Paused_State. Effect time stands
+ * still while the page is hidden, so no timer or progress (Fireball charge,
+ * flight and cooldown, Ghost face-loss fade, quality cooldown) advances by
+ * paused time: a Fireball in flight when the tab was hidden continues its
+ * flight from the same point after resume. It is monotonic, so the scheduler
+ * still issues increasing timestamps to the surviving task instances. On
+ * resume the orchestrator additionally:
+ * - resets the scheduler (render delta 0 on the next tick, every model due,
+ *   new-frame detector cleared), the FPS window and the Quality_Controller
+ *   windows;
+ * - ends every hand the Gesture_Engine still tracks with
+ *   `flushGesturesOnResume` and routes the resulting `gesture-end` and
+ *   `hand-lost` events through `routeGestureEvents`, then starts from an empty
+ *   gesture state. Tracking pause already dropped those hands, so this ends a
+ *   Gesture_Driven_Sequence and lowers a gesture-raised Shield exactly as a
+ *   normal hand loss would, while a Manual_Sequence and a manual Shield stay;
+ *   discarding pending hold timers means no `gesture-start` can result from
+ *   the pause.
+ * Visuals animate from the clamped `deltaMs`, which is 0 on the first tick
+ * after resume, and read absolute time only from `nowMs`, so no visual clock
+ * jumps either.
+ *
+ * Diagnostics (Requirements 12.1, 12.2, 12.4). Every tick records the
+ * scheduler result into the `diagnosticsCollector` (allocation-free, effect
+ * time), whether or not the panel is visible. Its rolling windows reset with
+ * the Timing_Baseline. The orchestrator also reports the capture state
+ * (active, paused, stopped, error), the delegate of each loaded model after a
+ * model change and every Quality_Tier change. `diagnostics` is read-only and
+ * is never published through `subscribe`.
+ */
+import { createFireballContext, reduceFireball, type FireballAction, type FireballContext } from "../../engines/effects/fireball";
+import { createGhostContext, reduceGhost, type GhostContext } from "../../engines/effects/ghost";
+import { createShieldContext, reduceShield, type ShieldContext } from "../../engines/effects/shield";
+import {
+  createGestureState,
+  flushGesturesOnResume,
+  stepGestures,
+  type GestureInput,
+  type GestureState,
+  type GestureStepResult,
+} from "../../engines/gestures/gestureEngine";
+import {
+  createQualityState,
+  getQualityTier,
+  resetQualityWindows,
+  stepQuality,
+  type QualityState,
+  type QualityTierName,
+} from "../../engines/quality/qualityController";
+import {
+  createDiagnosticsCollector,
+  type CameraSettings,
+  type DiagnosticsCollector,
+  type DiagnosticsReader,
+} from "../../engines/diagnostics/diagnosticsCollector";
+import type { RenderEngine } from "../../engines/render/renderEngine";
+import type { RenderHand, RenderInput, RenderLandmark } from "../../engines/render/effectVisual";
+import { createFrameScheduler, type FrameScheduler } from "../../engines/scheduler/frameScheduler";
+import type { TrackingEngine, TrackingModel } from "../../engines/tracking/trackingEngine";
+import type { NormalizedPoint } from "../../engines/tracking/types";
+import { DEFAULT_ACTIVE_EFFECT, EFFECT_DEFINITIONS, type ActiveEffectId } from "./effects";
+import {
+  applyFallback,
+  effectStateNames,
+  evaluateFallbackValidity,
+  fallbackRecheckAt,
+  isFallbackControlOf,
+  sameEffectStateNames,
+  sameFallbackValidity,
+  type EffectStateNames,
+  type FallbackControlId,
+  type FallbackValidity,
+} from "./fallbackAvailability";
+
+export { DEFAULT_ACTIVE_EFFECT, type ActiveEffectId } from "./effects";
+
+/** Models each effect needs (Requirements 4.2, 5.9): Ghost uses the face mesh and the victory hand pose. */
+export const EFFECT_MODELS: Readonly<Record<ActiveEffectId, readonly TrackingModel[]>> = Object.freeze({
+  ghost: EFFECT_DEFINITIONS.ghost.models,
+  spell: EFFECT_DEFINITIONS.spell.models,
+});
+
+export const ORCHESTRATOR = Object.freeze({
+  /** FPS window fed to the Quality_Controller. At least 1 s (Requirement 12.2). */
+  FPS_WINDOW_MS: 1000,
+});
+
+/**
+ * - `idle`: no loop (camera not active yet, or stopped).
+ * - `running`: one animation frame is registered.
+ * - `paused`: Paused_State; page hidden, camera still live, no frame registered.
+ * - `error`: a tick threw; the loop stopped. `stop()` then `start()` retries.
+ * - `disposed`: terminal.
+ */
+export type LoopPhase = "idle" | "running" | "paused" | "error" | "disposed";
+
+/** Load status of the Active_Effect's tracking models. */
+export type ModelStatus = "idle" | "loading" | "ready" | "error";
+
+export interface OrchestratorError {
+  readonly kind: "tick-failed";
+  /** For diagnostics only. Never contains media or landmark data. */
+  readonly cause: unknown;
+}
+
+/** UI-meaningful state, replaced (never mutated) when a field changes. */
+export interface OrchestratorSnapshot {
+  readonly phase: LoopPhase;
+  readonly activeEffect: ActiveEffectId;
+  readonly models: ModelStatus;
+  /** True when the Active_Effect's tracking subject (hand for Spell, face for Ghost) is tracked. */
+  readonly tracked: boolean;
+  readonly qualityTier: QualityTierName;
+  /**
+   * True in the Paused_State: a hidden tab can freeze captured frames, so the
+   * Composite_Canvas content must be treated as possibly frozen (Requirement 6.16).
+   */
+  readonly compositeMayBeFrozen: boolean;
+  /** Set when the loop resumes after the Paused_State (Requirement 6.7); cleared by `dismissPausedNotice` or `stop`. */
+  readonly pausedNotice: boolean;
+  readonly error: OrchestratorError | null;
+  /** Reducer state names. Replaced only when a state name changes, never per frame. */
+  readonly effectStates: EffectStateNames;
+  /**
+   * Reducer validity of each Fallback_Control of the Active_Effect
+   * (Requirement 11.4), from a dry run through `applyFallback`. Replaced only
+   * when an entry changes. The camera/loop gate is applied by the view
+   * (`describeFallbackControls`).
+   */
+  readonly fallback: readonly FallbackValidity[];
+}
+
+export type OrchestratorListener = (snapshot: OrchestratorSnapshot) => void;
+
+/** The `requestAnimationFrame` / `cancelAnimationFrame` pair. */
+export interface AnimationFrameHost {
+  request(callback: (time: number) => void): number;
+  cancel(handle: number): void;
+}
+
+export type OrchestratorTracking = Pick<
+  TrackingEngine,
+  | "setActiveModels"
+  | "getLoadedModels"
+  | "cancelPendingLoads"
+  | "processFrame"
+  | "getLatestHands"
+  | "getLatestFace"
+  | "drainExpiredHandIds"
+  | "pause"
+  | "resume"
+> &
+  // Optional so test doubles without delegates still type-check; Diagnostics then reports no delegate.
+  Partial<Pick<TrackingEngine, "getDelegate">>;
+
+export type OrchestratorRender = Pick<RenderEngine, "render" | "pause" | "resume" | "setRenderScale" | "setQualityTier">;
+
+/** The `<video>` fields the tick reads; the element itself is passed to `processFrame`. */
+export type OrchestratorVideo = Pick<HTMLVideoElement, "currentTime" | "readyState" | "videoWidth" | "videoHeight">;
+
+export interface PlaygroundOrchestratorOptions {
+  readonly tracking: OrchestratorTracking;
+  readonly render: OrchestratorRender;
+  readonly frames: AnimationFrameHost;
+  /** Monotonic clock in ms, normally `() => performance.now()`. */
+  readonly now: () => number;
+  /** Current page visibility, normally `() => document.hidden`. Read at `start`. */
+  readonly isPageHidden: () => boolean;
+  /**
+   * Read once per tick and passed into `RenderInput.reducedMotion`, normally
+   * `() => source.current` of the session-owned Reduced_Motion source
+   * (reducedMotion.ts). Must be cheap. Defaults to false.
+   */
+  readonly reducedMotion?: () => boolean;
+  readonly activeEffect?: ActiveEffectId;
+  /**
+   * Swaps the registered Effect visuals on an effect change (see
+   * `effectVisuals.ts`). The owner registers the initial Effect's visuals itself.
+   */
+  readonly visuals?: { activate(effect: ActiveEffectId): void };
+}
+
+export interface PlaygroundOrchestrator {
+  getSnapshot(): OrchestratorSnapshot;
+  subscribe(listener: OrchestratorListener): () => void;
+  /**
+   * Call when the camera reaches `active`. Loads the Active_Effect's models
+   * and registers the first frame, or enters the Paused_State directly when
+   * the page is hidden. No-op while running or paused, and after dispose.
+   * From `error` this is a retry.
+   */
+  start(video: HTMLVideoElement): void;
+  /**
+   * User-visible stop: cancels the frame, cancels pending model loads, pauses
+   * tracking (dropping published landmarks and smoothing history) and resets
+   * every effect reducer and gesture state to neutral. Engines stay
+   * initialized so a restart does not reload models or rebuild GPU objects.
+   */
+  stop(): void;
+  /** Forwarded from the single `visibilitychange` listener (Requirement 6.6). */
+  setPageHidden(hidden: boolean): void;
+  dismissPausedNotice(): void;
+  /**
+   * Makes `effect` the single Active_Effect (module comment "Effect
+   * selection"). No-op for the current Effect and after dispose. Works with
+   * or without an active camera.
+   */
+  setActiveEffect(effect: ActiveEffectId): void;
+  /** Read-only view of the current effect contexts, for UI and tests. */
+  getEffects(): EffectContexts;
+  /**
+   * Submits a Fallback_Control activation at the current effect time through
+   * `applyFallback`, the same Action_Reducers the gesture routing uses
+   * (Requirement 11.7). Accepted only while a camera loop exists (`running`
+   * or `paused`) and when `id` belongs to the Active_Effect; tracking model
+   * status does not matter (Requirement 11.5). Returns the reducer's
+   * `accepted` flag; a rejected action changes nothing.
+   */
+  dispatchFallback(id: FallbackControlId): boolean;
+  /**
+   * Diagnostics measurements, recorded every tick whether or not the panel is
+   * visible (Requirement 12.4). Read at a throttled rate; never published per frame.
+   */
+  readonly diagnostics: DiagnosticsReader;
+  /** Browser-reported camera track settings, set once per camera start; `null` clears them. */
+  setCameraSettings(settings: CameraSettings | null): void;
+  /** Cancels the frame and turns every method into a no-op. Does not dispose the engines. */
+  dispose(): void;
+}
+
+export interface EffectContexts {
+  readonly fireball: FireballContext;
+  readonly ghost: GhostContext;
+  readonly shield: ShieldContext;
+}
+
+export function createEffectContexts(now = 0): EffectContexts {
+  return { fireball: createFireballContext(now), ghost: createGhostContext(), shield: createShieldContext(now) };
+}
+
+/** Lock snapshot for `GestureInput.fireballLock`: null when no sequence is active. */
+export function fireballLockOf(context: FireballContext): GestureInput["fireballLock"] {
+  if (context.sequenceKind === "none") return null;
+  return { lockedHandId: context.lockedHandId, sequenceKind: context.sequenceKind };
+}
+
+/**
+ * Routes one gesture step's events into the Action_Reducers (gestureEngine.ts
+ * "Fireball routing"). `lock` and `fireballState` must be the values that were
+ * passed to `stepGestures` for this step.
+ * - Fireball idle and unlocked: only an `openPalm` start of `fireballCandidate`.
+ * - Gesture_Driven_Sequence: only events of the Locked_Hand.
+ * - Manual_Sequence: no Fireball gesture events.
+ * - `shieldPose` → Shield, `victory` → Ghost, `hand-lost` → Fireball and Shield
+ *   (the single `handLost` source; `drainExpiredHandIds` is not one).
+ * Rejected actions leave the context unchanged.
+ */
+export function routeGestureEvents(
+  effects: EffectContexts,
+  step: GestureStepResult,
+  lock: GestureInput["fireballLock"],
+  fireballState: FireballContext["state"],
+): EffectContexts {
+  let { fireball, ghost, shield } = effects;
+  const toFireball = (action: FireballAction): void => {
+    fireball = reduceFireball(fireball, action).context;
+  };
+  for (const e of step.events) {
+    const now = e.now;
+    if (e.type === "hand-lost") {
+      toFireball({ type: "handLost", handId: e.handId, now });
+      shield = reduceShield(shield, { type: "handLost", handId: e.handId, now }).context;
+      continue;
+    }
+    if (e.handId === "face") continue;
+    const phase = e.type === "gesture-start" ? "start" : "end";
+    switch (e.pose) {
+      case "shieldPose":
+        shield = reduceShield(shield, { type: "gesture", pose: "shieldPose", handId: e.handId, phase, now }).context;
+        break;
+      case "victory":
+        ghost = reduceGhost(ghost, { type: "gesture", pose: "victory", handId: e.handId, phase, now }).context;
+        break;
+      case "openPalm":
+      case "fist": {
+        const routed =
+          lock === null
+            ? fireballState === "idle" && phase === "start" && e.pose === "openPalm" && e.handId === step.fireballCandidate
+            : lock.sequenceKind === "gesture" && e.handId === lock.lockedHandId;
+        if (routed) toFireball({ type: "gesture", pose: e.pose, handId: e.handId, phase, now });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  if (fireball === effects.fireball && ghost === effects.ghost && shield === effects.shield) return effects;
+  return { fireball, ghost, shield };
+}
+
+interface MutableRenderHand {
+  id: number;
+  landmarks: readonly NormalizedPoint[];
+}
+
+interface MutableRenderInput {
+  nowMs: number;
+  activeEffect: ActiveEffectId | null;
+  reducedMotion: boolean;
+  face: readonly RenderLandmark[] | null;
+  hands: RenderHand[];
+  ghost: GhostContext | null;
+  fireball: FireballContext | null;
+  shield: ShieldContext | null;
+}
+
+const NEVER_REDUCED_MOTION = (): boolean => false;
+const NO_HANDS: GestureInput["hands"] = Object.freeze([]);
+
+export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOptions): PlaygroundOrchestrator {
+  const { tracking, render, frames, now: clock, isPageHidden } = options;
+  const reducedMotion = options.reducedMotion ?? NEVER_REDUCED_MOTION;
+
+  // Effect time: `clock()` minus the time spent in the Paused_State (module comment).
+  let pausedTotalMs = 0;
+  let pausedAt: number | null = null;
+  const effectNow = (): number => (pausedAt ?? clock()) - pausedTotalMs;
+  function freezeEffectTime(): void {
+    if (pausedAt === null) pausedAt = clock();
+  }
+  function thawEffectTime(): void {
+    if (pausedAt === null) return;
+    pausedTotalMs += Math.max(0, clock() - pausedAt);
+    pausedAt = null;
+  }
+
+  const scheduler: FrameScheduler = createFrameScheduler({ now: effectNow });
+  const diagnostics: DiagnosticsCollector = createDiagnosticsCollector({ now: effectNow });
+  let activeEffect: ActiveEffectId = options.activeEffect ?? DEFAULT_ACTIVE_EFFECT;
+  const listeners = new Set<OrchestratorListener>();
+
+  // Loop state: plain closure variables, never reactive.
+  let frameHandle: number | null = null;
+  let video: HTMLVideoElement | null = null;
+  let loadGeneration = 0;
+  let gesture: GestureState = createGestureState();
+  let effects: EffectContexts = createEffectContexts();
+  let quality: QualityState = createQualityState();
+  let appliedTier: QualityTierName | null = null;
+  let fpsWindowStart: number | null = null;
+  let fpsFrames = 0;
+
+  const renderHandSlots: MutableRenderHand[] = [];
+  const renderInput: MutableRenderInput = {
+    nowMs: 0,
+    activeEffect,
+    reducedMotion: false,
+    face: null,
+    hands: [],
+    ghost: null,
+    fireball: null,
+    shield: null,
+  };
+
+  let snapshot: OrchestratorSnapshot = Object.freeze({
+    phase: "idle",
+    activeEffect,
+    models: "idle",
+    tracked: false,
+    qualityTier: getQualityTier(quality).name,
+    compositeMayBeFrozen: false,
+    pausedNotice: false,
+    error: null,
+    effectStates: effectStateNames(effects),
+    fallback: evaluateFallbackValidity(activeEffect, effects, effectNow()),
+  });
+
+  // Inputs of the last fallback evaluation; re-evaluated only when one changes.
+  let evaluatedEffects: EffectContexts = effects;
+  let evaluatedActiveEffect: ActiveEffectId = activeEffect;
+  let fallbackRecheck: number | null = null;
+
+  /**
+   * Snapshot fields derived from the reducer contexts. Keeps the previous
+   * objects when nothing UI-meaningful changed, so `publish` stays silent on
+   * ordinary frames. Re-evaluates only after a context or Active_Effect change
+   * or once a time-based guard (Ghost toggle cooldown) can have expired.
+   */
+  function effectStatePatch(now: number): Pick<OrchestratorSnapshot, "effectStates" | "fallback"> {
+    const unchanged =
+      effects === evaluatedEffects &&
+      activeEffect === evaluatedActiveEffect &&
+      (fallbackRecheck === null || now < fallbackRecheck);
+    if (unchanged) return { effectStates: snapshot.effectStates, fallback: snapshot.fallback };
+    evaluatedEffects = effects;
+    evaluatedActiveEffect = activeEffect;
+    fallbackRecheck = fallbackRecheckAt(activeEffect, effects, now);
+    const names = effectStateNames(effects);
+    const validity = evaluateFallbackValidity(activeEffect, effects, now);
+    return {
+      effectStates: sameEffectStateNames(names, snapshot.effectStates) ? snapshot.effectStates : names,
+      fallback: sameFallbackValidity(validity, snapshot.fallback) ? snapshot.fallback : validity,
+    };
+  }
+
+  function publish(patch: Partial<OrchestratorSnapshot>): void {
+    let changed = false;
+    for (const key of Object.keys(patch) as (keyof OrchestratorSnapshot)[]) {
+      if (patch[key] !== snapshot[key]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    const next: OrchestratorSnapshot = Object.freeze({ ...snapshot, ...patch });
+    snapshot = next;
+    for (const listener of [...listeners]) listener(next);
+  }
+
+  function requestFrame(): void {
+    if (frameHandle !== null) return;
+    frameHandle = frames.request(onFrame);
+  }
+
+  function cancelFrame(): void {
+    if (frameHandle === null) return;
+    frames.cancel(frameHandle);
+    frameHandle = null;
+  }
+
+  function applyQualityTier(now: number): void {
+    const tier = getQualityTier(quality);
+    diagnostics.recordQuality(tier.name, quality.mode, now);
+    if (tier.name === appliedTier) return;
+    render.setRenderScale(tier.renderScale);
+    render.setQualityTier(tier.name);
+    appliedTier = tier.name;
+    publish({ qualityTier: tier.name });
+  }
+
+  /** Scheduler delta clock and cadence, FPS window and Quality_Controller windows (Requirement 6.11). */
+  function resetTimingBaseline(): void {
+    scheduler.reset();
+    fpsWindowStart = null;
+    fpsFrames = 0;
+    quality = resetQualityWindows(quality);
+    diagnostics.resetWindows();
+  }
+
+  /** Delegate of each loaded model; `null` for a model without a task instance. */
+  function refreshDelegates(): void {
+    const loaded = tracking.getLoadedModels();
+    for (const model of ["hand", "face"] as const) {
+      diagnostics.setDelegate(model, loaded.includes(model) ? (tracking.getDelegate?.(model) ?? null) : null);
+    }
+  }
+
+  /**
+   * Gesture hold timers (Requirements 6.11, 6.13): ends every hand tracked
+   * before the pause through the normal routing, then starts from an empty
+   * gesture state, so no pending hold can complete from paused time.
+   */
+  function flushGestures(now: number): void {
+    const lock = fireballLockOf(effects.fireball);
+    const fireballState = effects.fireball.state;
+    const step = flushGesturesOnResume(gesture, activeEffect, now);
+    gesture = step.state;
+    effects = routeGestureEvents(effects, step, lock, fireballState);
+  }
+
+  function resetEffects(now: number): void {
+    effects = {
+      fireball: reduceFireball(effects.fireball, { type: "reset", now }).context,
+      ghost: reduceGhost(effects.ghost, { type: "reset", reason: "cameraStopped", now }).context,
+      shield: reduceShield(effects.shield, { type: "reset", reason: "cameraStopped", now }).context,
+    };
+    gesture = createGestureState();
+  }
+
+  /** Returns the previous Effect's Action_Reducers to neutral and drops all gesture state (Requirements 8.9, 9.12, 10.6). */
+  function resetEffectOnChange(previous: ActiveEffectId, now: number): void {
+    if (previous === "ghost") {
+      effects = { ...effects, ghost: reduceGhost(effects.ghost, { type: "reset", reason: "effectDeactivated", now }).context };
+    } else {
+      effects = {
+        ...effects,
+        fireball: reduceFireball(effects.fireball, { type: "reset", now }).context,
+        shield: reduceShield(effects.shield, { type: "reset", reason: "effectChanged", now }).context,
+      };
+    }
+    gesture = createGestureState();
+  }
+
+  /**
+   * No camera loop: releases loaded models `effect` does not need and loads
+   * nothing; `start` loads the rest. Never reports an error, since no task
+   * instance is created.
+   */
+  function releaseUnneededModels(effect: ActiveEffectId): void {
+    loadGeneration += 1;
+    const loaded = tracking.getLoadedModels();
+    const keep = EFFECT_MODELS[effect].filter((m) => loaded.includes(m));
+    if (keep.length === loaded.length) return;
+    tracking.setActiveModels(keep).then(refreshDelegates, () => undefined);
+  }
+
+  function loadModels(): void {
+    const generation = ++loadGeneration;
+    const required = EFFECT_MODELS[activeEffect];
+    const before = new Set(tracking.getLoadedModels());
+    publish({ models: "loading" });
+    tracking.setActiveModels(required).then(
+      () => {
+        if (generation !== loadGeneration) return;
+        // A newly created task instance starts its own timestamp sequence.
+        for (const model of tracking.getLoadedModels()) {
+          if (!before.has(model)) scheduler.resetModelInstance(model);
+        }
+        refreshDelegates();
+        const loaded = tracking.getLoadedModels();
+        // A superseded call resolves without loading; only report ready when everything is there.
+        publish({ models: required.every((m) => loaded.includes(m)) ? "ready" : "loading" });
+      },
+      () => {
+        if (generation !== loadGeneration) return;
+        refreshDelegates();
+        publish({ models: "error" });
+      },
+    );
+  }
+
+  function enterPaused(): void {
+    cancelFrame();
+    freezeEffectTime();
+    tracking.pause();
+    render.pause();
+    diagnostics.setCaptureState("paused");
+    publish({ phase: "paused", compositeMayBeFrozen: true, tracked: false });
+  }
+
+  function updateFps(now: number): void {
+    if (fpsWindowStart === null) {
+      fpsWindowStart = now;
+      fpsFrames = 0;
+      return;
+    }
+    fpsFrames += 1;
+    const elapsed = now - fpsWindowStart;
+    if (elapsed < ORCHESTRATOR.FPS_WINDOW_MS) return;
+    quality = stepQuality(quality, { fps: (fpsFrames * 1000) / elapsed, now });
+    fpsWindowStart = now;
+    fpsFrames = 0;
+  }
+
+  function buildRenderInput(now: number, face: GestureInput["face"], hands: GestureInput["hands"]): RenderInput {
+    const slots = renderInput.hands;
+    slots.length = 0;
+    for (let i = 0; i < hands.length; i++) {
+      const hand = hands[i]!;
+      let slot = renderHandSlots[i];
+      if (!slot) {
+        slot = { id: 0, landmarks: hand.smoothed };
+        renderHandSlots.push(slot);
+      }
+      slot.id = hand.handId;
+      slot.landmarks = hand.smoothed;
+      slots.push(slot);
+    }
+    renderInput.nowMs = now;
+    renderInput.reducedMotion = reducedMotion();
+    renderInput.face = face ? face.points : null;
+    renderInput.ghost = activeEffect === "ghost" ? effects.ghost : null;
+    renderInput.fireball = activeEffect === "spell" ? effects.fireball : null;
+    renderInput.shield = activeEffect === "spell" ? effects.shield : null;
+    return renderInput;
+  }
+
+  function tick(source: HTMLVideoElement): void {
+    const models = EFFECT_MODELS[activeEffect];
+    const tier = getQualityTier(quality);
+    const t = scheduler.tick({
+      source,
+      models,
+      cadence: tier,
+      run: (model, timestampMs) => tracking.processFrame(model, source, timestampMs),
+    });
+    const now = t.now;
+    diagnostics.recordTick(t, source.videoWidth, source.videoHeight);
+    // Kept bounded; hand loss is dispatched from Gesture_Engine events only.
+    tracking.drainExpiredHandIds();
+
+    const hands = models.includes("hand") ? tracking.getLatestHands().hands : NO_HANDS;
+    const face = models.includes("face") ? tracking.getLatestFace().face : null;
+    const lock = fireballLockOf(effects.fireball);
+    const fireballState = effects.fireball.state;
+    const frameAspect = source.videoWidth > 0 && source.videoHeight > 0 ? source.videoWidth / source.videoHeight : 1;
+    const step = stepGestures(gesture, { hands, face, activeEffect, fireballState, fireballLock: lock, frameAspect }, now);
+    gesture = step.state;
+    effects = routeGestureEvents(effects, step, lock, fireballState);
+    if (activeEffect === "spell") {
+      const ticked = reduceFireball(effects.fireball, { type: "tick", now }).context;
+      if (ticked !== effects.fireball) effects = { ...effects, fireball: ticked };
+    }
+
+    updateFps(now);
+    applyQualityTier(now);
+
+    render.render(buildRenderInput(now, face, hands), t.deltaMs);
+    publish({ tracked: activeEffect === "ghost" ? face !== null : hands.length > 0, ...effectStatePatch(now) });
+  }
+
+  function onFrame(): void {
+    frameHandle = null;
+    if (snapshot.phase !== "running" || !video) return;
+    try {
+      tick(video);
+    } catch (cause: unknown) {
+      cancelFrame();
+      diagnostics.setCaptureState("error");
+      publish({ phase: "error", error: { kind: "tick-failed", cause }, tracked: false });
+      return;
+    }
+    requestFrame();
+  }
+
+  return {
+    getSnapshot: () => snapshot,
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    start(nextVideo) {
+      const phase = snapshot.phase;
+      if (phase === "running" || phase === "paused" || phase === "disposed") return;
+      video = nextVideo;
+      resetTimingBaseline();
+      appliedTier = null;
+      applyQualityTier(effectNow());
+      loadModels();
+      publish({ error: null, pausedNotice: false });
+      if (isPageHidden()) {
+        enterPaused();
+        return;
+      }
+      tracking.resume();
+      render.resume();
+      diagnostics.setCaptureState("active");
+      publish({ phase: "running", compositeMayBeFrozen: false });
+      requestFrame();
+    },
+
+    stop() {
+      if (snapshot.phase === "disposed") return;
+      cancelFrame();
+      loadGeneration += 1;
+      tracking.cancelPendingLoads();
+      // Keeps task instances warm but drops hand identities, smoothing history
+      // and published landmarks, so a restart cannot see the old session's
+      // hands (Requirement 15.5). `start` resumes it.
+      tracking.pause();
+      video = null;
+      const stoppedAt = effectNow();
+      resetEffects(stoppedAt);
+      thawEffectTime();
+      resetTimingBaseline();
+      diagnostics.clearCamera();
+      if (snapshot.phase !== "idle") diagnostics.setCaptureState("stopped");
+      publish({
+        ...effectStatePatch(stoppedAt),
+        phase: "idle",
+        models: "idle",
+        tracked: false,
+        compositeMayBeFrozen: false,
+        pausedNotice: false,
+        error: null,
+      });
+    },
+
+    setPageHidden(hidden) {
+      const phase = snapshot.phase;
+      if (hidden && phase === "running") {
+        enterPaused();
+      } else if (!hidden && phase === "paused") {
+        thawEffectTime();
+        tracking.resume();
+        render.resume();
+        resetTimingBaseline();
+        diagnostics.setCaptureState("active");
+        const resumedAt = effectNow();
+        flushGestures(resumedAt);
+        publish({ phase: "running", compositeMayBeFrozen: false, pausedNotice: true, ...effectStatePatch(resumedAt) });
+        requestFrame();
+      }
+    },
+
+    dismissPausedNotice() {
+      publish({ pausedNotice: false });
+    },
+
+    setActiveEffect(next) {
+      const phase = snapshot.phase;
+      if (phase === "disposed" || next === activeEffect) return;
+      const previous = activeEffect;
+      const switchedAt = effectNow();
+      resetEffectOnChange(previous, switchedAt);
+      options.visuals?.activate(next);
+      activeEffect = next;
+      renderInput.activeEffect = next;
+      publish({ activeEffect: next, tracked: false, ...effectStatePatch(switchedAt) });
+      if (phase === "idle") {
+        releaseUnneededModels(next);
+      } else {
+        loadModels();
+      }
+    },
+
+    getEffects: () => effects,
+
+    // Read-only view: the write side stays inside the orchestrator.
+    diagnostics: {
+      getSnapshot: () => diagnostics.getSnapshot(),
+      getQualityTierHistory: () => diagnostics.getQualityTierHistory(),
+    },
+
+    setCameraSettings(settings) {
+      if (snapshot.phase === "disposed") return;
+      diagnostics.setCameraSettings(settings);
+    },
+
+    dispatchFallback(id) {
+      const phase = snapshot.phase;
+      if (phase !== "running" && phase !== "paused") return false;
+      if (!isFallbackControlOf(activeEffect, id)) return false;
+      const now = effectNow();
+      const result = applyFallback(effects, id, now);
+      if (!result.accepted) return false;
+      effects = result.effects;
+      publish(effectStatePatch(now));
+      return true;
+    },
+
+    dispose() {
+      if (snapshot.phase === "disposed") return;
+      cancelFrame();
+      loadGeneration += 1;
+      video = null;
+      publish({ phase: "disposed", tracked: false, compositeMayBeFrozen: false, pausedNotice: false });
+      listeners.clear();
+    },
+  };
+}
