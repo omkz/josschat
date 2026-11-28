@@ -589,17 +589,29 @@ All values marked `PROVISIONAL` are placeholders pending the Requirement 18 manu
 
 ### Diagnostics export shape (Requirement 12.5)
 
+Implemented in `apps/web/src/features/playground/diagnostics/diagnosticsExport.ts`. `null` means "not measured" (Requirement 12.6) and is never coerced to 0. Fields are copied through an allow list; no media, frames, landmarks, device ids or device labels. Saved locally as `josschat-diagnostics-YYYYMMDD-HHMMSS.json` (UTC).
+
 ```ts
+interface DiagnosticsExportModel {
+  required: boolean; trackingHz: number | null;
+  inferenceMeanMs: number | null; inferenceMaxMs: number | null;
+  delegate: "gpu" | "cpu" | "unknown" | null;   // per model; null when not loaded
+}
 interface DiagnosticsExport {
-  exportedAt: string;           // ISO timestamp
+  schemaVersion: 1;
+  exportedAt: string;           // ISO timestamp (wall clock)
   userAgent: string;
-  measurements: Array<{
-    t: number; renderFps: number; trackingHz: { face: number; hand: number };
-    inferenceMs: { face: number | null; hand: number | null };
-    droppedFrames: number; cameraResolution: { w: number; h: number };
-    delegate: "gpu" | "cpu" | "unknown";
+  windowMs: number;             // rolling window of every windowed value
+  measurements: Array<{         // most recent window; currently one entry
+    t: number;                  // effect time (excludes the Paused_State)
+    captureState: "idle" | "active" | "paused" | "stopped" | "error";
+    renderFps: number | null; cameraFps: number | null; droppedFrames: number | null;
+    hand: DiagnosticsExportModel; face: DiagnosticsExportModel;
+    cameraResolution: { width: number; height: number } | null;
+    cameraSettings: { width: number | null; height: number | null; frameRate: number | null } | null;
+    qualityTier: QualityTierName | null; qualityMode: "auto" | "manual" | null;
   }>;
-  qualityTierHistory: Array<{ t: number; tier: QualityTierName }>;
+  qualityTierHistory: Array<{ t: number; tier: QualityTierName; mode: "auto" | "manual" }>;  // effect time, oldest first
 }
 ```
 
