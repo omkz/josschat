@@ -1,0 +1,17 @@
+{
+  "name": "josschat",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.5.3",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @josschat/web dev",
+    "build": "pnpm --filter @josschat/web build",
+    "test": "pnpm --filter @josschat/web test",
+    "typecheck": "pnpm --filter @josschat/web typecheck",
+    "test:e2e": "pnpm --filter @josschat/web test:e2e",
+    "setup:models": "pnpm --filter @josschat/web setup:models"
+  }
+}

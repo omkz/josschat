@@ -1,0 +1,3 @@
+# M1 contains only apps/web. apps/api and packages/shared are added in M2.
+packages:
+  - "apps/*"
