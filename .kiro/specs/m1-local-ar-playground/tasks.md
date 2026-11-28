@@ -6,192 +6,192 @@ This plan builds `apps/web` in thin vertical slices, each adding behavior, error
 
 ## Tasks
 
-- [ ] 1. Set up workspace and application bootstrap
-  - [ ] 1.1 Create root workspace files
+- [x] 1. Set up workspace and application bootstrap
+  - [x] 1.1 Create root workspace files
     - Add/confirm `pnpm-workspace.yaml`, root `package.json`, `.env.example`, root tsconfig/lint config per `structure.md`
     - _Requirements: 1.1, 1.3, 1.8_
-  - [ ] 1.2 Scaffold `apps/web` as Svelte 5 + Vite strict-TypeScript app (no SvelteKit)
+  - [x] 1.2 Scaffold `apps/web` as Svelte 5 + Vite strict-TypeScript app (no SvelteKit)
     - Create `apps/web/src/main.ts`, `App.svelte`, strict `tsconfig.json`, Vite config; empty `engines/`, `features/`, `shared/` folders per `structure.md`
     - _Requirements: 1.1, 1.4, 1.5_
-  - [ ] 1.3 Add pathname-based view switch
+  - [x] 1.3 Add pathname-based view switch
     - `main.ts` reads `location.pathname` and mounts a `Landing.svelte` stub or `Playground.svelte` stub, no router dependency
     - _Requirements: 1.9_
-  - [ ] 1.4 Document real setup commands
+  - [x] 1.4 Document real setup commands
     - README section with install, `pnpm dev`, unit test, typecheck and e2e commands
     - _Requirements: 1.2, 1.6_
 
-- [ ] 2. Checkpoint - Ensure all tests pass
+- [x] 2. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 3. Implement shared engine utilities
-  - [ ] 3.1 Implement `Lifecycle` interface and `withRequestToken` helper in `engines/shared/`
+- [x] 3. Implement shared engine utilities
+  - [x] 3.1 Implement `Lifecycle` interface and `withRequestToken` helper in `engines/shared/`
     - Generic Request_Token wrapper used by Camera_Controller and Tracking_Engine; discards stale results and releases any acquired resource immediately
     - _Requirements: 2.12, 2.13, 2.14, 4.13, 4.14_
-  - [ ]* 3.2 Write unit tests for `withRequestToken`
+  - [x] 3.2 Write unit tests for `withRequestToken`
     - Stale resolve/reject is discarded without side effects; current-token resolve proceeds normally
     - _Requirements: 2.13, 2.14, 4.13, 4.14_
 
-- [ ] 4. Implement camera lifecycle
-  - [ ] 4.1 Implement `CameraController` states and guarded start
+- [x] 4. Implement camera lifecycle
+  - [x] 4.1 Implement `CameraController` states and guarded start
     - `idle/requesting/active/denied/unavailable/lost/stopped`, video-only 480p-ideal request, no mic, single-flight start guard
     - _Requirements: 2.1, 2.2, 2.11_
-  - [ ] 4.2 Wire Request_Token and clean-restart guarantee into `CameraController`
+  - [x] 4.2 Wire Request_Token and clean-restart guarantee into `CameraController`
     - `start()`/`stop()` use `withRequestToken`; `stop()` stops all tracks, clears `srcObject`, invalidates the token even with no pending request; `track.onended` reports `lost`
     - _Requirements: 2.7, 2.9, 2.12, 2.13, 2.14, 2.15, 15.5, 15.8_
-  - [ ] 4.3 Wire camera UI into the Playground feature
+  - [x] 4.3 Wire camera UI into the Playground feature
     - State display (idle/requesting/active/denied/unavailable/lost/stopped), named error messages (denied/no-device/busy/insecure-origin) with retry controls, live-region announcement
     - _Requirements: 2.3, 2.4, 2.5, 2.6, 2.10, 14.8_
-  - [ ]* 4.4 Write unit tests for `CameraController`
+  - [x] 4.4 Write unit tests for `CameraController`
     - Permission denied/no device/busy/insecure-origin paths, track-ended→lost, single-flight start ignored while pending, stale resolve/reject discarded and never attached/reported active (mocked `getUserMedia`, labelled as mocks)
     - _Requirements: 2.3, 2.4, 2.5, 2.6, 2.9, 2.11, 2.13, 2.14, 17.5, 17.9_
 
-- [ ] 5. Checkpoint - Ensure all tests pass
+- [x] 5. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 6. Implement tracking engine
-  - [ ] 6.1 Implement `TrackingEngine` model loading
+- [x] 6. Implement tracking engine
+  - [x] 6.1 Implement `TrackingEngine` model loading
     - `FilesetResolver.forVisionTasks` + `HandLandmarker`/`FaceLandmarker.createFromOptions` from same-origin `/models/`, GPU delegate with one CPU retry on failure, `setActiveModels` Request_Token-guarded, `getDelegate`
     - _Requirements: 4.1, 4.2, 4.10, 4.13, 4.14_
-  - [ ] 6.2 Implement hand-identity resolution
+  - [x] 6.2 Implement hand-identity resolution
     - Palm-centre nearest-match with time-scaled max displacement, handedness/score tie-break, deterministic ascending-id assignment, unmatched-since timer and id expiry after `LOSS_GRACE_MS`
     - _Requirements: 5.8, 5.13, 5.14, 5.17_
-  - [ ] 6.3 Implement per-hand/face smoothing filter
+  - [x] 6.3 Implement per-hand/face smoothing filter
     - Independent filter state per `TrackedHandId` and for the tracked face; created on id assignment, discarded on expiry
     - _Requirements: 4.8_
-  - [ ] 6.4 Implement `processFrame`/`getLatestHands`/`getLatestFace`/pause/resume/dispose
+  - [x] 6.4 Implement `processFrame`/`getLatestHands`/`getLatestFace`/pause/resume/dispose
     - Synchronous `detectForVideo` wrapper, drop-not-queue on overlapping frames, reused typed-array buffers, `dispose()` closes every loaded task instance
     - _Requirements: 4.4, 4.6, 4.7, 4.11, 4.12_
-  - [ ]* 6.5 Write unit tests for `TrackingEngine`
+  - [x] 6.5 Write unit tests for `TrackingEngine`
     - Hand-identity continuity under small displacement, new-id assignment, id expiry after loss grace, deterministic tie-break order; model-load failure + retry; GPU→CPU fallback reporting; Request_Token stale create/WASM-load discarded and instance closed, never registered; dispose closes every task instance
     - _Requirements: 4.9, 4.10, 4.13, 4.14, 17.10_
 
-- [ ] 7. Checkpoint - Ensure all tests pass
+- [x] 7. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 8. Implement orchestrator frame scheduler
-  - [ ] 8.1 Implement due-model scheduling with starvation-safe budget
+- [x] 8. Implement orchestrator frame scheduler
+  - [x] 8.1 Implement due-model scheduling with starvation-safe budget
     - Per-model cadence due-check, per-tick `FRAME_INFERENCE_BUDGET_MS` budget, `consecutiveSkips` counter with `MAX_CONSECUTIVE_MODEL_SKIPS` forced-run pre-emption, strictly-increasing per-instance timestamps
     - _Requirements: 4.5, 4.6, 6.12_
-  - [ ]* 8.2 Write unit tests for the frame scheduler
+  - [x] 8.2 Write unit tests for the frame scheduler
     - A model due but repeatedly budget-skipped is forced to run within the starvation bound; skipped model's `lastRunAt` is not advanced; two same-tick calls never share a timestamp
     - _Requirements: 4.5, 4.6_
 
-- [ ] 9. Checkpoint - Ensure all tests pass
+- [x] 9. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 10. Implement gesture engine
-  - [ ] 10.1 Implement pose classification and per-hand hysteresis
+- [x] 10. Implement gesture engine
+  - [x] 10.1 Implement pose classification and per-hand hysteresis
     - Open_Palm/Fist/Victory/Shield_Pose/none classification from landmarks; independent `poseHold` hysteresis per `TrackedHandId` with named enter/exit thresholds and min hold/exit-hold durations; pure `step(state, input, now)`
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.10, 5.11_
-  - [ ]* 10.2 Write property test for gesture hysteresis
+  - [x] 10.2 Write property test for gesture hysteresis
     - **Property 2: Gesture hysteresis emits at most one start per hold period under oscillation, independent per hand**
     - **Validates: Requirements 5.5, 5.2**
-  - [ ] 10.3 Implement loss grace, hand-lost events, candidate selection and Shield/Fireball precedence
+  - [x] 10.3 Implement loss grace, hand-lost events, candidate selection and Shield/Fireball precedence
     - `gesture-end` + `hand-lost` on expiry; deterministic candidate selection (locked-hand-recency → palm area → centre proximity → lowest id) applied only when `fireballLock` is null; same-frame Shield_Pose+Open_Palm precedence emits only the Fireball-eligible event when idle/unlocked
     - _Requirements: 5.6, 5.7, 5.8, 5.9, 5.13, 5.15, 5.16, 5.18, 5.19, 10.7, 10.8, 10.9, 10.10_
-  - [ ]* 10.4 Write unit tests for the gesture engine
+  - [x] 10.4 Write unit tests for the gesture engine
     - Classification fixtures for all five poses incl. Shield_Pose distinctness from the other three (10.7); replay of recorded/synthetic sequences twice yields identical events (determinism, 5.12); candidate selection policy applies only with no active sequence and a higher-ranked second hand never takes over an active sequence; Shield/Fireball precedence fixtures
     - _Requirements: 5.12, 5.13, 5.14, 5.16, 5.17, 10.7, 17.3, 17.12, 17.18, 17.20_
 
-- [ ] 11. Checkpoint - Ensure all tests pass
+- [x] 11. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 12. Implement effect reducers
-  - [ ] 12.1 Implement Fireball reducer and transition table
+- [x] 12. Implement effect reducers
+  - [x] 12.1 Implement Fireball reducer and transition table
     - `idle/summoned/charging/released/cooldown`, `lockedHandId`/`sequenceKind` ownership, Locked_Hand-only gesture acceptance, gesture→manual takeover conversion (one-way), handLost rules distinguishing Gesture_Driven_Sequence vs Manual_Sequence
     - _Requirements: 9.1-9.9, 9.11-9.13, 9.16, 9.17, 9.22, 11.7, 11.9_
-  - [ ] 12.3 Implement Ghost reducer
+  - [x] 12.3 Implement Ghost reducer
     - `neutral/transformed` toggle with cooldown, held-pose non-retrigger, return-to-neutral regardless of tracking, reset on deactivate/camera-stop
     - _Requirements: 8.1, 8.4, 8.5, 8.6, 8.9, 11.9, 11.11_
-  - [ ] 12.4 Implement Shield reducer
+  - [x] 12.4 Implement Shield reducer
     - `lowered/raised`, `raisedBy`/`raisedByHandId` sole ownership, originating-hand-only lowering for a gesture-raised Shield, manual-raise immune to any pose end, reset on deactivate/camera-stop
     - _Requirements: 10.1, 10.2, 10.5, 10.6, 11.9, 11.12_
-  - [ ]* 12.2 Write property test for the Fireball invariant
+  - [x] 12.2 Write property test for the Fireball invariant
     - **Property 1: Fireball ends in a defined state with at most one release per summon, the lock is consistent with sequence kind, and a manual takeover is irreversible and un-cancellable by hand loss**
     - **Validates: Requirements 9.14, 5.14, 5.17, 9.22**
-  - [ ]* 12.5 Write unit tests for all three reducers
+  - [x] 12.5 Write unit tests for all three reducers
     - Invalid-action rejection leaves state unchanged (11.9); actions processed one at a time in arrival order (11.8); Manual_Sequence survives Tracking_Loss while Gesture_Driven_Sequence cancels under the same loss (9.10, 9.17-9.19); Shield originating-hand accept/reject fixtures incl. manually-raised Shield keeping `raisedByHandId === null` for its lifetime (10.1-10.6, 11.12)
     - _Requirements: 9.10, 9.17, 9.18, 9.19, 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 11.8, 11.9, 11.10, 11.11, 11.12, 17.13, 17.14, 17.17_
 
-- [ ] 13. Checkpoint - Ensure all tests pass
+- [x] 13. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 14. Implement quality controller
-  - [ ] 14.1 Implement `QualityController.step` and the five-stage tier table
+- [x] 14. Implement quality controller
+  - [x] 14.1 Implement `QualityController.step` and the five-stage tier table
     - Pure `(state, measurement) -> state`; `QUALITY_TIERS` table; degrade on below-threshold window, recover on above-threshold window longer than degrade window; one stage per `STAGE_COOLDOWN_MS`; manual-override mode halts auto changes
     - _Requirements: 13.1, 13.2, 13.4, 13.7, 13.8, 13.9, 13.10_
-  - [ ]* 14.2 Write property test for Quality_Controller stability
+  - [x] 14.2 Write property test for Quality_Controller stability
     - **Property 3: Quality_Controller changes at most one stage per cooldown period**
     - **Validates: Requirements 13.2, 13.3, 13.4**
-  - [ ]* 14.3 Write unit tests for `QualityController`
+  - [x] 14.3 Write unit tests for `QualityController`
     - Manual override holds the selected tier until automatic mode is reselected; lowest-tier-and-still-below-threshold flag is exposed for the struggling-device notice
     - _Requirements: 13.6, 13.7_
 
-- [ ] 15. Checkpoint - Ensure all tests pass
+- [x] 15. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 16. Implement render engine core
-  - [ ] 16.1 Implement `RenderEngine.init`/scene setup/coordinate spaces
+- [x] 16. Implement render engine core
+  - [x] 16.1 Implement `RenderEngine.init`/scene setup/coordinate spaces
     - `WebGLRenderer`, orthographic camera matching composite-canvas pixel space, video-background `PlaneGeometry` + `VideoTexture` bound once, unmirrored drawing, feature-detect WebGL
     - _Requirements: 3.2, 3.3, 3.4, 3.7, 6.1, 6.10_
-  - [ ] 16.2 Implement `computeCompositeSize`, `setRenderScale`, `setQualityTier`
+  - [x] 16.2 Implement `computeCompositeSize`, `setRenderScale`, `setQualityTier`
     - Internal resolution derived only from camera frame size × `Render_Scale`, never from container size or devicePixelRatio; resize keeps camera aspect ratio
     - _Requirements: 3.6, 13.10, 13.11, 13.12_
-  - [ ] 16.3 Implement GPU resource lifecycle and context loss handling
+  - [x] 16.3 Implement GPU resource lifecycle and context loss handling
     - `render(input, deltaMs)` with `MAX_DELTA_MS` clamp, reused geometries/materials/particle buffers, `webglcontextlost`/`webglcontextrestored` recreate GPU objects from held descriptions, full `dispose()`
     - _Requirements: 6.2, 6.4, 6.8, 6.9, 6.12_
-  - [ ]* 16.4 Write unit tests for render-engine core
+  - [x] 16.4 Write unit tests for render-engine core
     - `computeCompositeSize` depends only on frame size and scale, unaffected by container resize or devicePixelRatio (3.6, 13.11, 6.5); context-loss/restore transitions stop then resume GL calls without losing CPU-side descriptions
     - _Requirements: 3.6, 6.5, 6.8, 13.11, 17.16_
 
-- [ ] 17. Checkpoint - Ensure all tests pass
+- [x] 17. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 18. Implement effect visuals
-  - [ ] 18.1 Implement Ghost rendering
+- [x] 18. Implement effect visuals
+  - [x] 18.1 Implement Ghost rendering
     - Face mesh `BufferGeometry` built once from `FACE_LANDMARKS_TESSELATION` (wireframe + reconstructed triangle index), spectral `ShaderMaterial` with `uTransition`, aura ribbons scaled by quality tier and Reduced_Motion, `Ghost_Fallback_Grade` full-screen quad, fade in/out on face Tracking_Loss
     - _Requirements: 8.2, 8.3, 8.7, 8.8, 8.10, 8.11, 8.12, 19.1, 19.4, 19.6, 19.7_
-  - [ ] 18.2 Implement Fireball rendering
+  - [x] 18.2 Implement Fireball rendering
     - Billboarded flame-core shader, preallocated embers `Points` buffer, projectile-trail ring buffer, Landmark_Anchor/Fallback_Anchor selection with `Anchor_Transition` (bounded per-frame displacement), release/flight animation
     - _Requirements: 9.3, 9.18, 9.19, 9.20, 9.21, 19.2, 19.6_
-  - [ ] 18.3 Implement Shield rendering
+  - [x] 18.3 Implement Shield rendering
     - Procedural hex-cell `ShaderMaterial` with fresnel rim, `uActivation` dissolve for raise/lower, Landmark_Anchor/Fallback_Anchor with `Anchor_Transition`
     - _Requirements: 10.3, 10.11, 10.12, 10.13, 19.3, 19.6_
-  - [ ]* 18.4 Write unit tests for effect visuals
+  - [x] 18.4 Write unit tests for effect visuals
     - Anchor-transition displacement never exceeds the per-frame cap on a source switch; `Ghost_Fallback_Grade` renders no face-anchored geometry at a stale position; ember/trail buffer size stays constant across quality-tier changes (only active-slot count changes)
     - _Requirements: 6.4, 8.11, 9.20, 10.13, 19.8_
 
-- [ ] 19. Checkpoint - Ensure all tests pass
+- [x] 19. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 20. Wire the Playground orchestrator
-  - [ ] 20.1 Implement the single `requestAnimationFrame` loop and visibility fan-out
+- [x] 20. Wire the Playground orchestrator
+  - [x] 20.1 Implement the single `requestAnimationFrame` loop and visibility fan-out
     - `Playground.svelte` owns the only rAF registration and the single `visibilitychange` listener; pauses/resumes Tracking_Engine and Render_Engine only (never Camera_Controller); Paused_State vs Stopped_State shown with distinct wording
     - _Requirements: 6.6, 6.7, 6.14, 6.15, 6.16_
-  - [ ] 20.2 Implement Timing_Baseline reset on resume
+  - [x] 20.2 Implement Timing_Baseline reset on resume
     - Reset frame-delta clock, FPS windows, effect animation/particle deltas, gesture hold timers, Quality_Controller windows on resume; no gesture-start or quality-stage change attributable to paused time
     - _Requirements: 6.11, 6.13_
-  - [ ] 20.3 Implement effect selection and model retention
+  - [x] 20.3 Implement effect selection and model retention
     - Effect picker; exactly one Active_Effect; switching resets the previous effect to neutral and clears its visuals before activating the new one; releases only models the new effect does not need; shared hand model stays loaded across Ghost↔Spell
     - _Requirements: 4.3, 7.1, 7.2, 7.3, 7.5, 15.2_
-  - [ ] 20.4 Wire `dispose()` across every engine on stop/unmount/`beforeunload`
+  - [x] 20.4 Wire `dispose()` across every engine on stop/unmount/`beforeunload`
     - Cancel frames/timers, remove listeners, stop tracks, close MediaPipe tasks, dispose GPU objects; restart after stop reaches `active` with no reload and all effect state neutral
     - _Requirements: 2.8, 15.1, 15.3, 15.4, 15.5, 15.7, 15.8_
-  - [ ]* 20.5 Write unit tests for orchestrator wiring
+  - [x] 20.5 Write unit tests for orchestrator wiring
     - Simulated large `deltaMs` after resume produces no spurious gesture-start or quality-tier change (6.11-6.13); Ghost→Spell keeps the hand model loaded without reload and releases the face model; switch away from Spell releases the hand model only when the new effect does not need it (4.3, 7.3, 15.2)
     - _Requirements: 4.3, 6.11, 6.12, 6.13, 7.3, 15.2, 17.15, 17.19_
 
-- [ ] 21. Checkpoint - Ensure all tests pass
+- [x] 21. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 22. Implement fallback controls and gesture hints
-  - [ ] 22.1 Implement `FallbackControls`
+  - [x] 22.1 Implement `FallbackControls`
     - One control per gesture-driven action (Ghost toggle, return-to-neutral, Fireball summon/charge/release/cancel, Shield toggle), all submitting through the same `reduce` entry point as gestures; 44×44 CSS px touch target; disabled with a stated reason when camera is not active or the action is invalid for the current state
     - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7_
-  - [ ] 22.2 Implement `GestureHint`
+  - [x] 22.2 Implement `GestureHint`
     - Lists each gesture and its Fallback_Control for the Active_Effect
     - _Requirements: 7.4_
-  - [ ]* 22.3 Write tests for fallback controls
+  - [ ] 22.3 Write tests for fallback controls
     - Controls disable/enable correctly per camera state and current effect state; keyboard/pointer/touch operability; fallback actions still work when tracking models are unavailable
     - _Requirements: 11.3, 11.4, 11.5, 11.6, 17.14_
 
@@ -199,16 +199,16 @@ This plan builds `apps/web` in thin vertical slices, each adding behavior, error
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 24. Implement diagnostics panel
-  - [ ] 24.1 Implement rolling-window measurement collection
+  - [x] 24.1 Implement rolling-window measurement collection
     - FPS, per-model tracking rate/inference time, dropped frames, camera resolution, delegate, Quality_Tier, collected continuously regardless of panel visibility, over a ≥1s window
     - _Requirements: 12.1, 12.2, 12.4, 12.7_
-  - [ ] 24.2 Implement `DiagnosticsPanel` UI
+  - [x] 24.2 Implement `DiagnosticsPanel` UI
     - Default-hidden toggle; throttled publish ≤4 Hz; "not measured" instead of placeholder numbers
     - _Requirements: 12.3, 12.6, 12.8_
   - [ ] 24.3 Implement JSON export
     - `DiagnosticsExport` shape: measurements, user agent, quality-tier history, saved as a local file
     - _Requirements: 12.5_
-  - [ ]* 24.4 Write unit tests for diagnostics
+  - [ ] 24.4 Write unit tests for diagnostics
     - Unmeasured values render "not measured"; publish rate never exceeds 4 Hz; export JSON matches the documented shape
     - _Requirements: 12.3, 12.5, 12.6, 12.8_
 
@@ -216,16 +216,16 @@ This plan builds `apps/web` in thin vertical slices, each adding behavior, error
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 26. Implement responsive and accessible UI
-  - [ ] 26.1 Implement responsive layout and design tokens
+  - [x] 26.1 Implement responsive layout and design tokens
     - Side-by-side ≥1024px, stacked below that with full Preview visible without scrolling in portrait; dark theme with restrained supernatural accent tokens
     - _Requirements: 14.1, 14.2, 14.3_
-  - [ ] 26.2 Wire Reduced_Motion and live-region announcements
+  - [x] 26.2 Wire Reduced_Motion and live-region announcements
     - Disable decorative UI animation and reduce effect motion under `prefers-reduced-motion`; live region announces camera/error/tracking-state changes
     - _Requirements: 14.6, 14.8_
   - [ ] 26.3 Implement focus indicators, accessible names and contrast
     - Visible focus rings, accessible names on every control, keyboard-operable effect picker, 4.5:1 text / 3:1 non-text contrast tokens; layout adapts to orientation/viewport change without restarting the camera
     - _Requirements: 7.6, 14.7, 14.9, 14.10, 14.11_
-  - [ ]* 26.4 Write tests for responsive/accessible UI
+  - [ ] 26.4 Write tests for responsive/accessible UI
     - Accessible-name assertions per control; live-region text updates on simulated state changes; Reduced_Motion flag toggles the reduced-motion code path
     - _Requirements: 7.6, 14.6, 14.7, 14.8_
 
@@ -236,7 +236,7 @@ This plan builds `apps/web` in thin vertical slices, each adding behavior, error
   - [ ] 28.1 Wire remaining error states from the design's Error Handling table
     - Named model-load error with retry (Fallback_Controls stay usable); "WebGL not supported" message; unhandled tracking/render-loop error stops the loop, shows an explicit error state, keeps unaffected Fallback_Controls usable
     - _Requirements: 4.9, 6.10, 15.4_
-  - [ ]* 28.2 Write unit tests for the remaining error/disposal paths
+  - [ ] 28.2 Write unit tests for the remaining error/disposal paths
     - Model-load failure surfaces the named error and leaves Fallback_Controls operable; simulated unhandled loop error stops the loop without crashing unrelated controls; after camera stop, no active track, animation frame or MediaPipe task instance remains
     - _Requirements: 4.9, 15.3, 15.4_
 
@@ -255,13 +255,13 @@ This plan builds `apps/web` in thin vertical slices, each adding behavior, error
   - [ ] 31.1 Set up Playwright with Chromium fake media device flags
     - Test harness/fixtures for fake camera devices, labelled as fakes
     - _Requirements: 17.4, 17.8_
-  - [ ]* 31.2 Write e2e tests for camera permission and stop
+  - [ ] 31.2 Write e2e tests for camera permission and stop
     - Permission grant, permission denial, camera stop with every track verified released
     - _Requirements: 17.4_
-  - [ ]* 31.3 Write e2e tests for effect switching and fallback controls
+  - [ ] 31.3 Write e2e tests for effect switching and fallback controls
     - Effect switching, every Fallback_Control, and Fallback_Controls operating with gestures/tracking unavailable
     - _Requirements: 17.4, 17.14_
-  - [ ]* 31.4 Write e2e test for stop/leave during a pending permission request
+  - [ ] 31.4 Write e2e test for stop/leave during a pending permission request
     - Stops or leaves the playground view while the request is pending and verifies no track stays live, where the fake-device flags allow it
     - _Requirements: 17.11_
 
