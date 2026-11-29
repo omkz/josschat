@@ -1,0 +1,356 @@
+// Tests for the chat effect runner. The signaling client, peer sessions, media boundary,
+// timers and fetch are hand-written MOCKS (labelled below); the chat machine and the signal
+// router are the real implementations. No real WebSocket or WebRTC stack is exercised here.
+import { describe, expect, it } from 'vitest';
+import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from '@josschat/shared';
+import { CHAT_TEXT } from './chatMachine';
+import { createChatController, ME_PATH, REPORT_PATH, SESSION_RECHECK_ATTEMPT, type FetchLike } from './chatController';
+import type { MediaBoundary, MediaBoundarySnapshot, MediaSenders } from './mediaBoundary';
+import type { IceRestartUpdate, PeerSession, PeerSessionOptions, PeerSessionState } from './peerConnection';
+import { createSignalRouter, type SignalTarget } from './signalRouter';
+import type { SignalingClient, SignalingClientOptions, SignalingStatus } from './signalingClient';
+
+const v = PROTOCOL_VERSION;
+const MATCH_A = 'match_aaaaaaaaaaaaaaaa';
+const MATCH_B = 'match_bbbbbbbbbbbbbbbb';
+const ICE = { iceServers: [{ urls: ['stun:stun.example.org:3478'] }] };
+
+/** MOCK signaling client: records calls; the test drives messages and status. */
+class MockSignaling implements SignalingClient {
+  sent: ClientMessage[] = [];
+  connectCalls = 0;
+  closeCalls = 0;
+  disposeCalls = 0;
+  status: SignalingStatus = { kind: 'idle' };
+  constructor(readonly options: Pick<SignalingClientOptions, 'onMessage' | 'onStatus'>) {}
+  connect() {
+    this.connectCalls += 1;
+  }
+  send(message: ClientMessage) {
+    this.sent.push(message);
+    return true;
+  }
+  close() {
+    this.closeCalls += 1;
+    this.emitStatus({ kind: 'idle' });
+  }
+  dispose() {
+    this.disposeCalls += 1;
+  }
+  emitStatus(status: SignalingStatus) {
+    this.status = status;
+    this.options.onStatus(status);
+  }
+  receive(message: ServerMessage) {
+    this.options.onMessage(message);
+  }
+}
+
+/** MOCK peer session: records lifecycle calls into a shared log. */
+class MockPeerSession implements PeerSession {
+  readonly matchId: string;
+  readonly role: PeerSession['role'];
+  readonly privacyMode: boolean;
+  gen: number;
+  state: PeerSessionState = { kind: 'connecting' };
+  readonly audioSender = { mock: 'audio' } as unknown as RTCRtpSender;
+  readonly videoSender = { mock: 'video' } as unknown as RTCRtpSender;
+  closed = false;
+  restarts: IceRestartUpdate[] = [];
+  /** Router target observed when the session was created. */
+  readonly routerAtCreate: SignalTarget | null;
+  constructor(
+    readonly options: PeerSessionOptions,
+    readonly log: string[],
+  ) {
+    this.matchId = options.matchId;
+    this.role = options.role;
+    this.privacyMode = options.privacyMode;
+    this.gen = options.gen;
+    this.routerAtCreate = options.router.getCurrent();
+    log.push(`create:${options.matchId}:${options.gen}`);
+  }
+  start() {
+    return Promise.resolve();
+  }
+  handleSignal() {
+    return Promise.resolve();
+  }
+  restartIce(update: IceRestartUpdate) {
+    this.restarts.push(update);
+    this.gen = update.gen;
+    return Promise.resolve();
+  }
+  close() {
+    this.closed = true;
+    this.log.push(`close:${this.matchId}:${this.gen}`);
+  }
+  emitState(state: PeerSessionState) {
+    this.options.onStateChange?.(state);
+  }
+  emitTrack(stream: MediaStream) {
+    this.options.onRemoteTrack?.({ kind: 'video' } as MediaStreamTrack, [stream]);
+  }
+}
+
+/** MOCK media boundary: records calls into the shared log; no tracks are created. */
+function mockMedia(log: string[]) {
+  const snapshot: MediaBoundarySnapshot = Object.freeze({
+    active: false,
+    mic: 'off',
+    micError: null,
+    muted: false,
+    cameraOff: false,
+    videoSource: 'none',
+    matchId: null,
+  });
+  const calls = { start: 0, stop: 0, dispose: 0, attached: [] as MediaSenders[] };
+  const media: MediaBoundary = {
+    snapshot,
+    subscribe: () => () => undefined,
+    start: () => {
+      calls.start += 1;
+      return Promise.resolve();
+    },
+    retryMic: () => Promise.resolve(),
+    setMuted: () => ({ applied: true, elapsedMs: 0 }),
+    setCameraOff: () => Promise.resolve({ applied: true, elapsedMs: 0 }),
+    getOutgoingVideoTrack: () => null,
+    getMicTrack: () => null,
+    attach: (senders) => {
+      calls.attached.push(senders);
+      log.push(`attach:${senders.matchId}`);
+    },
+    detach: (matchId) => {
+      log.push(`detach:${matchId}`);
+    },
+    stop: () => {
+      calls.stop += 1;
+    },
+    dispose: () => {
+      calls.dispose += 1;
+    },
+  };
+  return { media, calls };
+}
+
+/** MOCK timers: callbacks run only when the test fires them. */
+function mockTimers() {
+  const pending = new Map<number, () => void>();
+  let next = 0;
+  return {
+    pending,
+    setTimeout: (callback: () => void) => {
+      next += 1;
+      pending.set(next, callback);
+      return next;
+    },
+    clearTimeout: (handle: unknown) => {
+      pending.delete(handle as number);
+    },
+  };
+}
+
+function setup(fetchImpl?: FetchLike) {
+  const log: string[] = [];
+  const router = createSignalRouter();
+  const sessions: MockPeerSession[] = [];
+  const { media, calls } = mockMedia(log);
+  const timers = mockTimers();
+  const navigations: string[] = [];
+  let signaling!: MockSignaling;
+  const controller = createChatController({
+    media,
+    router,
+    timers,
+    now: () => 0,
+    navigate: (to) => navigations.push(to),
+    fetch: fetchImpl,
+    createSignaling: (options) => (signaling = new MockSignaling(options)),
+    createPeer: (options) => {
+      const session = new MockPeerSession(options, log);
+      sessions.push(session);
+      return session;
+    },
+  });
+  controller.connect();
+  signaling.emitStatus({ kind: 'connecting', attempt: 0 });
+  signaling.emitStatus({ kind: 'open' });
+  signaling.receive({ v, type: 'hello', relayAvailable: false, state: { kind: 'idle' } });
+  return { controller, signaling, sessions, router, log, calls, timers, navigations };
+}
+
+function nth<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`missing item ${index}`);
+  return item;
+}
+
+const matched = (matchId: string, gen = 1): ServerMessage => ({
+  v,
+  type: 'matched',
+  matchId,
+  gen,
+  role: 'offerer',
+  iceConfig: ICE,
+});
+
+describe('chatController', () => {
+  it('opens no peer session before the server announces a Match (R13.2)', () => {
+    const { controller, signaling, sessions } = setup();
+    controller.start();
+    expect(signaling.sent).toEqual([{ v, type: 'join', privacyMode: false }]);
+    expect(controller.snapshot.kind).toBe('searching');
+    expect(sessions).toHaveLength(0);
+  });
+
+  it('ignores state changes and remote tracks of a closed session (R7.10, R14.5)', () => {
+    const { controller, signaling, sessions } = setup();
+    const streams: (MediaStream | null)[] = [];
+    controller.onRemoteStream((stream) => streams.push(stream));
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    const first = nth(sessions, 0);
+    const streamA = { id: 'remote-a' } as MediaStream;
+    first.emitTrack(streamA);
+    expect(controller.remoteStream).toBe(streamA);
+
+    signaling.receive({ v, type: 'partner-left', matchId: MATCH_A });
+    expect(first.closed).toBe(true);
+    expect(controller.remoteStream).toBeNull();
+    signaling.receive(matched(MATCH_B));
+    const second = nth(sessions, 1);
+
+    first.emitState({ kind: 'connected' });
+    first.emitTrack({ id: 'stale' } as MediaStream);
+    expect(controller.snapshot.kind).toBe('connecting');
+    expect(controller.remoteStream).toBeNull();
+
+    second.emitState({ kind: 'connected' });
+    expect(controller.snapshot.kind).toBe('connected');
+    expect(streams).toEqual([streamA, null]);
+  });
+
+  it('closes the old session and moves the router before creating the rebuilt one', () => {
+    const { controller, signaling, sessions, log } = setup();
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    nth(sessions, 0).emitState({ kind: 'connected' });
+
+    // Socket-only drop, then the server asks for a fresh peer at generation 2.
+    signaling.emitStatus({ kind: 'reconnecting', attempt: 1, delayMs: 1000, code: 1006 });
+    signaling.emitStatus({ kind: 'connecting', attempt: 1 });
+    signaling.receive({ v, type: 'hello', relayAvailable: false, state: { kind: 'resumable', matchId: MATCH_A, role: 'offerer' } });
+    expect(signaling.sent.at(-1)).toEqual({ v, type: 'resume', matchId: MATCH_A, peerAlive: true });
+    log.length = 0;
+    signaling.receive({
+      v,
+      type: 'match-resumed',
+      matchId: MATCH_A,
+      gen: 2,
+      role: 'offerer',
+      iceConfig: ICE,
+      privacyMode: false,
+      renegotiate: 'fresh',
+    });
+
+    expect(log).toEqual([`detach:${MATCH_A}`, `close:${MATCH_A}:1`, `create:${MATCH_A}:2`, `attach:${MATCH_A}`]);
+    expect(nth(sessions, 1).routerAtCreate).toEqual({ matchId: MATCH_A, gen: 2 });
+    nth(sessions, 0).emitState({ kind: 'failed', reason: 'ice-failed' });
+    expect(controller.snapshot.inMatch).toBe(true);
+  });
+
+  it('publishes plain UI state only when it changes', () => {
+    const { controller, signaling, sessions } = setup();
+    const published: unknown[] = [];
+    controller.subscribe((state) => published.push(state));
+    controller.start();
+    expect(published).toHaveLength(1);
+    // `searching` is a confirmation only: nothing UI-relevant changes.
+    signaling.receive({ v, type: 'searching' });
+    expect(published).toHaveLength(1);
+    signaling.receive(matched(MATCH_A));
+    nth(sessions, 0).emitTrack({ id: 'remote' } as MediaStream);
+    const state = controller.snapshot;
+    expect(JSON.parse(JSON.stringify(state))).toEqual(state);
+    expect(Object.keys(state).sort()).toEqual(
+      [
+        'announcement',
+        'controls',
+        'inMatch',
+        'kind',
+        'label',
+        'media',
+        'moderationPending',
+        'notice',
+        'privacyMode',
+        'relayAvailable',
+        'searchElapsedMs',
+      ].sort(),
+    );
+  });
+
+  it('dispose closes the peer and socket, stops media and clears timers (R14.3)', () => {
+    const { controller, signaling, sessions, router, calls, timers } = setup();
+    const streams: (MediaStream | null)[] = [];
+    controller.onRemoteStream((stream) => streams.push(stream));
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    nth(sessions, 0).emitTrack({ id: 'remote' } as MediaStream);
+    expect(timers.pending.size).toBeGreaterThan(0);
+
+    controller.dispose();
+    expect(nth(sessions, 0).closed).toBe(true);
+    expect(signaling.disposeCalls).toBe(1);
+    expect(calls.dispose).toBe(1);
+    expect(timers.pending.size).toBe(0);
+    expect(router.getCurrent()).toBeNull();
+    expect(streams.at(-1)).toBeNull();
+
+    // Late inputs after dispose are ignored.
+    const sentBefore = signaling.sent.length;
+    signaling.receive({ v, type: 'partner-left', matchId: MATCH_A });
+    controller.start();
+    expect(signaling.sent).toHaveLength(sentBefore);
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('re-checks the session while reconnecting and signs out on 401', async () => {
+    const requests: string[] = [];
+    // MOCK fetch: /api/me answers 401.
+    const fetchMock: FetchLike = (input) => {
+      requests.push(input);
+      return Promise.resolve({ status: 401, ok: false, json: () => Promise.resolve({}) });
+    };
+    const { controller, signaling, navigations } = setup(fetchMock);
+    for (let attempt = 1; attempt < SESSION_RECHECK_ATTEMPT; attempt += 1) {
+      signaling.emitStatus({ kind: 'reconnecting', attempt, delayMs: 1000, code: 1006 });
+    }
+    expect(requests).toEqual([]);
+    signaling.emitStatus({ kind: 'reconnecting', attempt: SESSION_RECHECK_ATTEMPT, delayMs: 4000, code: 1006 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requests).toEqual([ME_PATH]);
+    expect(controller.snapshot.notice?.text).toBe(CHAT_TEXT.signedOut);
+    expect(navigations).toEqual(['/login']);
+    expect(signaling.closeCalls).toBe(1);
+  });
+
+  it('reports by Match_ID and feeds the result back into the machine', async () => {
+    const bodies: unknown[] = [];
+    // MOCK fetch: /api/report ends the Current_Match.
+    const fetchMock: FetchLike = (input, init) => {
+      if (input === REPORT_PATH) bodies.push(JSON.parse(init.body as string));
+      return Promise.resolve({ status: 200, ok: true, json: () => Promise.resolve({ ended: true }) });
+    };
+    const { controller, signaling, sessions } = setup(fetchMock);
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    await controller.report('harassment');
+    expect(bodies).toEqual([{ matchId: MATCH_A, reason: 'harassment' }]);
+    expect(nth(sessions, 0).closed).toBe(true);
+    expect(controller.snapshot.kind).toBe('searching');
+    expect(controller.snapshot.notice?.text).toBe(CHAT_TEXT.reportSent);
+    expect(controller.snapshot.moderationPending).toBeNull();
+  });
+});
