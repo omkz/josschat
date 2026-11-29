@@ -184,103 +184,117 @@ This plan builds `apps/web` in thin vertical slices, each adding behavior, error
 - [x] 21. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 22. Implement fallback controls and gesture hints
+- [x] 22. Implement fallback controls and gesture hints
   - [x] 22.1 Implement `FallbackControls`
     - One control per gesture-driven action (Ghost toggle, return-to-neutral, Fireball summon/charge/release/cancel, Shield toggle), all submitting through the same `reduce` entry point as gestures; 44×44 CSS px touch target; disabled with a stated reason when camera is not active or the action is invalid for the current state
     - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7_
   - [x] 22.2 Implement `GestureHint`
     - Lists each gesture and its Fallback_Control for the Active_Effect
     - _Requirements: 7.4_
-  - [ ] 22.3 Write tests for fallback controls
+  - [x] 22.3 Write tests for fallback controls
     - Controls disable/enable correctly per camera state and current effect state; keyboard/pointer/touch operability; fallback actions still work when tracking models are unavailable
     - _Requirements: 11.3, 11.4, 11.5, 11.6, 17.14_
 
-- [ ] 23. Checkpoint - Ensure all tests pass
+- [x] 23. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 24. Implement diagnostics panel
+- [x] 24. Implement diagnostics panel
   - [x] 24.1 Implement rolling-window measurement collection
     - FPS, per-model tracking rate/inference time, dropped frames, camera resolution, delegate, Quality_Tier, collected continuously regardless of panel visibility, over a ≥1s window
     - _Requirements: 12.1, 12.2, 12.4, 12.7_
   - [x] 24.2 Implement `DiagnosticsPanel` UI
     - Default-hidden toggle; throttled publish ≤4 Hz; "not measured" instead of placeholder numbers
     - _Requirements: 12.3, 12.6, 12.8_
-  - [ ] 24.3 Implement JSON export
+  - [x] 24.3 Implement JSON export
     - `DiagnosticsExport` shape: measurements, user agent, quality-tier history, saved as a local file
     - _Requirements: 12.5_
-  - [ ] 24.4 Write unit tests for diagnostics
+  - [x] 24.4 Write unit tests for diagnostics
     - Unmeasured values render "not measured"; publish rate never exceeds 4 Hz; export JSON matches the documented shape
     - _Requirements: 12.3, 12.5, 12.6, 12.8_
 
-- [ ] 25. Checkpoint - Ensure all tests pass
+- [x] 25. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 26. Implement responsive and accessible UI
+- [x] 26. Implement responsive and accessible UI
   - [x] 26.1 Implement responsive layout and design tokens
     - Side-by-side ≥1024px, stacked below that with full Preview visible without scrolling in portrait; dark theme with restrained supernatural accent tokens
     - _Requirements: 14.1, 14.2, 14.3_
   - [x] 26.2 Wire Reduced_Motion and live-region announcements
     - Disable decorative UI animation and reduce effect motion under `prefers-reduced-motion`; live region announces camera/error/tracking-state changes
     - _Requirements: 14.6, 14.8_
-  - [ ] 26.3 Implement focus indicators, accessible names and contrast
+  - [x] 26.3 Implement focus indicators, accessible names and contrast
     - Visible focus rings, accessible names on every control, keyboard-operable effect picker, 4.5:1 text / 3:1 non-text contrast tokens; layout adapts to orientation/viewport change without restarting the camera
     - _Requirements: 7.6, 14.7, 14.9, 14.10, 14.11_
-  - [ ] 26.4 Write tests for responsive/accessible UI
+  - [x] 26.4 Write tests for responsive/accessible UI
     - Accessible-name assertions per control; live-region text updates on simulated state changes; Reduced_Motion flag toggles the reduced-motion code path
     - _Requirements: 7.6, 14.6, 14.7, 14.8_
 
-- [ ] 27. Checkpoint - Ensure all tests pass
+- [x] 27. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 28. Implement remaining error-handling and disposal paths
-  - [ ] 28.1 Wire remaining error states from the design's Error Handling table
+- [x] 28. Implement remaining error-handling and disposal paths
+  - [x] 28.1 Wire remaining error states from the design's Error Handling table
     - Named model-load error with retry (Fallback_Controls stay usable); "WebGL not supported" message; unhandled tracking/render-loop error stops the loop, shows an explicit error state, keeps unaffected Fallback_Controls usable
     - _Requirements: 4.9, 6.10, 15.4_
-  - [ ] 28.2 Write unit tests for the remaining error/disposal paths
+  - [x] 28.2 Write unit tests for the remaining error/disposal paths
     - Model-load failure surfaces the named error and leaves Fallback_Controls operable; simulated unhandled loop error stops the loop without crashing unrelated controls; after camera stop, no active track, animation frame or MediaPipe task instance remains
     - _Requirements: 4.9, 15.3, 15.4_
 
-- [ ] 29. Checkpoint - Ensure all tests pass
+- [x] 29. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 30. Implement worker compatibility spike harness
-  - [ ] 30.1 Implement the spike module
+- [x] 30. Implement worker compatibility spike harness
+  - [x] 30.1 Implement the spike module
     - Evaluate module vs. classic worker, WASM loading and the GPU delegate inside a worker; feature-detected, kept out of the production bundle unless a recorded decision adopts it
     - _Requirements: 15.6, 16.1, 16.5_
-  - [ ] 30.2 Create the spike decision record template
+  - [x] 30.2 Create the spike decision record template
     - Document structure for device/browser version, main-thread vs. worker measurements, and the decision field; left stating "not run" with no measurements until a real run is recorded
     - _Requirements: 16.2, 16.3, 16.4_
 
-- [ ] 31. Implement Playwright end-to-end tests
-  - [ ] 31.1 Set up Playwright with Chromium fake media device flags
+- [x] 31. Implement Playwright end-to-end tests
+  - [x] 31.1 Set up Playwright with Chromium fake media device flags
     - Test harness/fixtures for fake camera devices, labelled as fakes
     - _Requirements: 17.4, 17.8_
-  - [ ] 31.2 Write e2e tests for camera permission and stop
+  - [x] 31.2 Write e2e tests for camera permission and stop
     - Permission grant, permission denial, camera stop with every track verified released
     - _Requirements: 17.4_
-  - [ ] 31.3 Write e2e tests for effect switching and fallback controls
+  - [x] 31.3 Write e2e tests for effect switching and fallback controls
     - Effect switching, every Fallback_Control, and Fallback_Controls operating with gestures/tracking unavailable
     - _Requirements: 17.4, 17.14_
-  - [ ] 31.4 Write e2e test for stop/leave during a pending permission request
+  - [x] 31.4 Write e2e test for stop/leave during a pending permission request
     - Stops or leaves the playground view while the request is pending and verifies no track stays live, where the fake-device flags allow it
     - _Requirements: 17.11_
 
-- [ ] 32. Checkpoint - Ensure all tests pass
+- [x] 32. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 33. Write documentation and manual-verification templates
-  - [ ] 33.1 Finalize setup/command documentation
+- [x] 33. Write documentation and manual-verification templates
+  - [x] 33.1 Finalize setup/command documentation
     - Confirm install, `pnpm dev`, `pnpm test`, `pnpm typecheck`, and e2e commands in the README are accurate for the completed app
     - _Requirements: 1.6, 17.6, 17.7_
-  - [ ] 33.2 Create the manual verification procedure and results record template
+  - [x] 33.2 Create the manual verification procedure and results record template
     - Desktop Chrome / Android Chrome procedure covering permission denied, no hand/face in frame, camera stop, effect switching, each Fallback_Control, gesture tuning, backgrounding the tab; results table with device/browser/date/check/pass-fail columns, all rows "not verified"; Visual_Quality_Checklist template for Ghost/Fireball/Shield across Quality_Tiers and Reduced_Motion, all rows "not verified"; iOS Safari rows labelled best-effort
     - _Requirements: 18.1, 18.2, 18.3, 18.4, 18.5, 18.6, 18.8, 18.9, 18.10_
-  - [ ] 33.3 Add the HTTPS-tunnel mobile-testing note and honesty constraints
+  - [x] 33.3 Add the HTTPS-tunnel mobile-testing note and honesty constraints
     - Document reaching the dev server from a phone via an HTTPS tunnel to the web dev server only, with allowed hosts restricted; a note that no feature is documented as working until a recorded real-run result exists
     - _Requirements: 18.3, 18.7_
 
-- [ ] 34. Final checkpoint - Ensure all tests pass
-  - Ensure all tests pass, ask the user if questions arise.
+- [x] 34. Close remaining M1 UI requirement gaps
+  - [x] 34.1 Show the device-struggling notice
+    - Surface the Quality_Controller's existing lowest-tier-and-still-below-threshold flag through the orchestrator snapshot to a visible, accessible notice in the Playground (polite live-region announcement, dismissible or auto-clearing when the condition ends); no change to the controller's pure logic
+    - _Requirements: 13.6_
+  - [x] 34.2 Add the manual quality selector with return to automatic mode
+    - Accessible control (e.g. in the Diagnostics panel) listing every `QUALITY_TIERS` entry plus "Automatic"; selecting a tier calls the controller's existing manual-override mode and holds it; selecting Automatic resumes automatic changes; the camera and gesture state continue without interruption; reflected in diagnostics and the export's tier history
+    - _Requirements: 13.7, 13.5_
+  - [x] 34.3 Show a visible recovery status during WebGL context loss
+    - While the Render_Engine waits for context restore, show an explicit rendering-error status that says recovery is in progress (visible and announced); clear it on restore; on restore timeout keep the existing "Rendering failed" error path, and add the retry control Requirement 6.8 requires if that path has none
+    - _Requirements: 6.8_
+  - [x] 34.4 Write focused regression tests for 34.1–34.3
+    - Unit/component tests: notice appears only at the lowest tier while below threshold and clears when the condition ends; manual tier holds against measurements that would otherwise change tier, and Automatic resumes changes; context-loss shows recovering status then clears on restore, or falls through to the error with its retry control on timeout; accessible names on the new controls. Add a Playwright check for the quality selector if it is stable under the fake camera with /models/** blocked
+    - _Requirements: 6.8, 13.6, 13.7_
+
+- [x] 35. Final checkpoint - Ensure all tests pass
+  - Run `pnpm typecheck`, `pnpm test`, `pnpm test:e2e` and `pnpm build`; ask the user if questions arise.
 
 ## Notes
 
@@ -328,7 +342,9 @@ This plan builds `apps/web` in thin vertical slices, each adding behavior, error
     { "id": 31, "tasks": ["30.2", "31.2", "31.3", "31.4"] },
     { "id": 32, "tasks": ["32"] },
     { "id": 33, "tasks": ["33.1", "33.2", "33.3"] },
-    { "id": 34, "tasks": ["34"] }
+    { "id": 34, "tasks": ["34.1", "34.2", "34.3"] },
+    { "id": 35, "tasks": ["34.4"] },
+    { "id": 36, "tasks": ["35"] }
   ]
 }
 ```
