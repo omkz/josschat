@@ -1,0 +1,106 @@
+<!doctype html>
+<!--
+  Dev-only worker-compatibility spike (Requirement 16). Served by `pnpm dev`
+  at /spikes/worker-compat.html. Not a Vite build input, so it is not part of
+  the production bundle. See src/spikes/worker-compat/README.md.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="robots" content="noindex" />
+    <title>Worker compatibility spike (dev only)</title>
+    <style>
+      body { font: 14px/1.4 system-ui, sans-serif; background: #0d0f14; color: #e6e8ee; margin: 0; padding: 1rem; }
+      main { max-width: 64rem; margin: 0 auto; display: grid; gap: 1rem; }
+      section { border: 1px solid #2a2f3a; border-radius: 0.5rem; padding: 0.75rem; overflow-x: auto; }
+      h1, h2 { margin: 0 0 0.5rem; }
+      h1 { font-size: 1.25rem; }
+      h2 { font-size: 1rem; }
+      table { border-collapse: collapse; }
+      td, th { border: 1px solid #2a2f3a; padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+      button, select { font: inherit; min-height: 2.75rem; margin: 0.25rem 0.25rem 0.25rem 0; }
+      .ok { color: #7ee2a8; }
+      .bad { color: #ff9a9a; }
+      .report { border-top: 1px solid #2a2f3a; padding: 0.5rem 0; }
+      video, canvas { width: 320px; max-width: 100%; background: #000; }
+      video { display: none; }
+      pre { white-space: pre-wrap; word-break: break-all; max-height: 24rem; overflow: auto; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Worker compatibility spike (dev only)</h1>
+      <p>
+        Measures MediaPipe hand inference on the main thread and in module or classic Web Workers.
+        Results are only what this browser reports during a run. Keep the tab visible while measuring.
+      </p>
+
+      <section>
+        <h2>Main-thread features</h2>
+        <div id="features"></div>
+        <h2>Environment</h2>
+        <pre id="environment"></pre>
+      </section>
+
+      <section>
+        <h2>Compatibility checks</h2>
+        <button id="run-compat" type="button">Run compatibility checks</button>
+        <table>
+          <thead>
+            <tr>
+              <th>Worker</th><th>WASM loader</th><th>Delegate</th><th>Status</th>
+              <th>Library / landmarker load ms</th><th>Worker features</th><th>Detail</th>
+            </tr>
+          </thead>
+          <tbody id="compat-body"></tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Measurement</h2>
+        <button id="camera" type="button">Start camera</button>
+        <label>Mode
+          <select id="mode">
+            <option value="main-thread">Main thread</option>
+            <option value="module">Module worker</option>
+            <option value="classic">Classic worker</option>
+          </select>
+        </label>
+        <label>WASM loader (worker only)
+          <select id="loader">
+            <option value="classic">classic</option>
+            <option value="module">module</option>
+          </select>
+        </label>
+        <label>Delegate
+          <select id="delegate">
+            <option value="GPU">GPU</option>
+            <option value="CPU">CPU</option>
+          </select>
+        </label>
+        <label>Duration
+          <select id="duration">
+            <option value="10000">10 s</option>
+            <option value="30000" selected>30 s</option>
+            <option value="60000">60 s</option>
+          </select>
+        </label>
+        <button id="run" type="button">Run measurement</button>
+        <button id="cancel" type="button">Cancel</button>
+        <p id="status" role="status" aria-live="polite">Camera off.</p>
+        <video id="video" muted playsinline></video>
+        <canvas id="canvas" aria-label="Camera frames drawn by the measurement loop"></canvas>
+        <div id="reports"></div>
+      </section>
+
+      <section>
+        <h2>Results JSON</h2>
+        <button id="copy" type="button">Copy results JSON</button>
+        <pre id="json"></pre>
+      </section>
+    </main>
+    <script type="module" src="/src/spikes/worker-compat/harness.ts"></script>
+  </body>
+</html>
