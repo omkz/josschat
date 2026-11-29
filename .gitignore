@@ -32,3 +32,5 @@ Thumbs.db
 apps/web/public/models/wasm/
 apps/web/public/models/*.task
 apps/web/public/models/*.part
+
+.kiro/specs/**/tasks.meta.json
