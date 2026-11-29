@@ -23,21 +23,24 @@
   let rows = $state.raw<readonly DiagnosticsRow[] | null>(null);
   let available = $state(true);
 
+  // One reader per panel instance, so its publish spacing holds across
+  // open/close: rapid toggling must not exceed the 4 Hz cap (Requirement 12.8).
+  const reader = createThrottledReader({
+    read: () => read(),
+    publish: (snapshot) => {
+      available = snapshot !== null;
+      rows = snapshot === null ? null : formatDiagnostics(snapshot);
+    },
+    maxHz: DIAGNOSTICS.PUBLISH_MAX_HZ,
+    now: () => performance.now(),
+    timers: {
+      setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+      clearTimeout: (handle) => window.clearTimeout(handle as number),
+    },
+  });
+
   $effect(() => {
     if (!open) return;
-    const reader = createThrottledReader({
-      read: () => read(),
-      publish: (snapshot) => {
-        available = snapshot !== null;
-        rows = snapshot === null ? null : formatDiagnostics(snapshot);
-      },
-      maxHz: DIAGNOSTICS.PUBLISH_MAX_HZ,
-      now: () => performance.now(),
-      timers: {
-        setTimeout: (callback, ms) => window.setTimeout(callback, ms),
-        clearTimeout: (handle) => window.clearTimeout(handle as number),
-      },
-    });
     // The first publish runs synchronously; untracked so only `open` re-runs this effect.
     untrack(() => reader.start());
     return () => reader.stop();
