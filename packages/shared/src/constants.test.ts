@@ -3,6 +3,7 @@ import {
   BACKOFF_MAX_MS,
   BACKOFF_MIN_MS,
   INITIAL_NEGOTIATION_GENERATION,
+  MAX_NEGOTIATION_GENERATION,
   MAX_SIGNALING_MESSAGE_BYTES,
   PROTOCOL_VERSION,
   REMATCH_COOLDOWN_MS,
@@ -18,6 +19,7 @@ describe('shared constants', () => {
     expect(MAX_SIGNALING_MESSAGE_BYTES).toBe(16_384);
     expect(REMATCH_COOLDOWN_MS).toBe(5_000);
     expect(INITIAL_NEGOTIATION_GENERATION).toBe(1);
+    expect(MAX_NEGOTIATION_GENERATION).toBe(8);
     expect(SIGN_IN_RATE_LIMIT).toEqual({ limit: 5, windowMs: 60_000 });
     expect(REPORT_RATE_LIMIT).toEqual({ limit: 10, windowMs: 3_600_000 });
     expect(BACKOFF_MIN_MS).toBeLessThan(BACKOFF_MAX_MS);

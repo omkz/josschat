@@ -47,11 +47,22 @@ export const ICE_RESTART_GRACE_MS = 10_000;
 /** Negotiation_Generation of a freshly created Match (R8.9). */
 export const INITIAL_NEGOTIATION_GENERATION = 1;
 
+/**
+ * Highest Negotiation_Generation a Match may reach (R7.9, R8.9). Accepted resumes and
+ * ICE restarts each increment the generation; one that would exceed this cap ends the
+ * Match with `connect-failed`, so recovery attempts cannot repeat indefinitely.
+ */
+export const MAX_NEGOTIATION_GENERATION = 8;
+
 /** Signaling reconnect exponential backoff bounds (R7.7). */
 export const BACKOFF_MIN_MS = 1_000;
 export const BACKOFF_MAX_MS = 30_000;
 
-/** Maximum ICE candidates buffered/forwarded per sender and generation (R8.6, R8.7). */
+/**
+ * Maximum ICE candidates the Web_App buffers before the remote description is set (R8.6),
+ * and maximum ICE candidates the API_Server forwards per tester per Match, counted across
+ * generations (R8.7).
+ */
 export const ICE_BUFFER_MAX = 100;
 
 /** Lifetime of issued TURN credentials (R9.2). */
