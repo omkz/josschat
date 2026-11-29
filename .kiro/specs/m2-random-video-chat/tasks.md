@@ -232,7 +232,7 @@ The Negotiation_Generation follows the design: the API_Server owns and increment
     - `docs/` procedure for two browsers on one computer and computer plus Android Chrome over the tunnel, covering every check in R18.2; results table with device, browser version, date, network, check, pass/fail, all entries "not verified" until run
     - _Requirements: 18.1, 18.2, 18.3, 18.4_
 
-- [-] 19. Final checkpoint - Full suite and M1 regressions
+- [x] 19. Final checkpoint - Full suite and M1 regressions
   - Run `pnpm test`, `pnpm typecheck` and `pnpm test:e2e` at the root and confirm every existing M1 unit and e2e suite still passes alongside M2; do not bypass or skip failing checks. Ensure all tests pass, ask the user if questions arise.
 
 ## Notes
