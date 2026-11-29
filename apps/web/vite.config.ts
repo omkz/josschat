@@ -35,6 +35,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, repoRoot, '');
   return {
     plugins: [svelte()],
+    // Component tests mount Svelte in jsdom, which needs Svelte's browser build.
+    resolve: process.env['VITEST'] ? { conditions: ['browser'] } : undefined,
     server: {
       port: 5173,
       strictPort: true,
