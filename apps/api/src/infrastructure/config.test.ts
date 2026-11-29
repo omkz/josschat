@@ -38,6 +38,7 @@ describe('loadConfig', () => {
       betterAuthSecret: AUTH_SECRET,
       allowedOrigins: ['http://localhost:5173'],
       devAllowedHosts: [],
+      trustedProxies: ['127.0.0.1', '::1'],
       stunUrls: ['stun:stun.example.com:3478'],
       turn: null,
       host: DEFAULT_HOST,
@@ -67,6 +68,30 @@ describe('loadConfig', () => {
     expect(config.host).toBe('::1');
     expect(config.port).toBe(9000);
   });
+
+  it('trusts loopback proxies by default only in development', () => {
+    expect(loadConfig(validEnv).trustedProxies).toEqual(['127.0.0.1', '::1']);
+    expect(loadConfig({ ...validEnv, NODE_ENV: 'test' }).trustedProxies).toEqual([]);
+    expect(loadConfig({ ...validEnv, NODE_ENV: 'production' }).trustedProxies).toEqual([]);
+  });
+
+  it('parses and normalizes JOSSCHAT_TRUSTED_PROXIES', () => {
+    const config = loadConfig({
+      ...validEnv,
+      NODE_ENV: 'production',
+      JOSSCHAT_TRUSTED_PROXIES: ' 10.0.0.2 , ::FFFF:10.0.0.3, FD00::1 ',
+    });
+    expect(config.trustedProxies).toEqual(['10.0.0.2', '10.0.0.3', 'fd00::1']);
+  });
+
+  it.each(['10.0.0.0/8', '10.0.0.2:80', 'proxy.example.com', '[::1]'])(
+    'rejects trusted proxy entry %s without echoing it',
+    (entry) => {
+      const error = configError({ ...validEnv, JOSSCHAT_TRUSTED_PROXIES: entry });
+      expect(error.variables).toEqual(['JOSSCHAT_TRUSTED_PROXIES']);
+      expect(error.message).not.toContain(entry);
+    },
+  );
 
   it('names every missing required variable', () => {
     const error = configError({});

@@ -10,6 +10,8 @@
  * it once and passes the result down; nothing else reads `process.env`.
  */
 
+import { normalizeIp } from './ipAddress';
+
 export type RuntimeMode = 'development' | 'test' | 'production';
 
 export interface TurnConfig {
@@ -26,6 +28,12 @@ export interface ApiConfig {
   readonly allowedOrigins: readonly string[];
   /** Exact tunnel hostnames (lowercase); only honored in development (R16.2). */
   readonly devAllowedHosts: readonly string[];
+  /**
+   * Normalized IP addresses of reverse proxies whose `X-Forwarded-For` is
+   * trusted for the client IP. From `JOSSCHAT_TRUSTED_PROXIES`; when unset in
+   * development it defaults to loopback (the Vite Dev_Proxy), elsewhere to none.
+   */
+  readonly trustedProxies: readonly string[];
   readonly stunUrls: readonly string[];
   /** Null when no TURN server is configured. */
   readonly turn: TurnConfig | null;
@@ -64,6 +72,8 @@ export const DEFAULT_PORT = 8787;
 export const MIN_AUTH_SECRET_LENGTH = 32;
 export const MIN_TURN_SECRET_LENGTH = 16;
 
+/** Default trusted proxies in development: the Vite Dev_Proxy runs on loopback. */
+const DEV_TRUSTED_PROXIES: readonly string[] = ['127.0.0.1', '::1'];
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '::1', 'localhost']);
 const LOOPBACK_URL_HOSTNAMES: ReadonlySet<string> = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
@@ -158,6 +168,19 @@ export function loadConfig(env: EnvSource): ApiConfig {
     fail('JOSSCHAT_DEV_ALLOWED_HOSTS', 'every entry must be an exact hostname without scheme, port or wildcard');
   }
 
+  const trustedProxiesRaw = splitList(env['JOSSCHAT_TRUSTED_PROXIES']);
+  const trustedProxies: string[] = [];
+  for (const entry of trustedProxiesRaw) {
+    const address = normalizeIp(entry);
+    if (address !== null) trustedProxies.push(address);
+  }
+  if (trustedProxies.length !== trustedProxiesRaw.length) {
+    fail('JOSSCHAT_TRUSTED_PROXIES', 'every entry must be an exact IPv4 or IPv6 address');
+  }
+  if (trustedProxiesRaw.length === 0 && effectiveMode === 'development') {
+    trustedProxies.push(...DEV_TRUSTED_PROXIES);
+  }
+
   const stunUrls = splitList(env['JOSSCHAT_STUN_URLS']);
   if (stunUrls.length === 0) {
     fail('JOSSCHAT_STUN_URLS', 'missing (required, comma-separated stun: or stuns: URLs)');
@@ -207,6 +230,7 @@ export function loadConfig(env: EnvSource): ApiConfig {
     betterAuthSecret,
     allowedOrigins: Object.freeze(allowedOrigins),
     devAllowedHosts: Object.freeze(devAllowedHosts),
+    trustedProxies: Object.freeze([...new Set(trustedProxies)]),
     stunUrls: Object.freeze(stunUrls),
     turn:
       turnUrls.length > 0

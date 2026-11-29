@@ -3,3 +3,14 @@ packages:
   - "packages/*"
 allowBuilds:
   esbuild: false
+  # Native SQLite binding used by the API database (apps/api).
+  better-sqlite3: true
+minimumReleaseAgeExclude:
+  - '@better-auth/core@1.7.29'
+  - '@better-auth/drizzle-adapter@1.7.29'
+  - '@better-auth/kysely-adapter@1.7.29'
+  - '@better-auth/memory-adapter@1.7.29'
+  - '@better-auth/mongo-adapter@1.7.29'
+  - '@better-auth/prisma-adapter@1.7.29'
+  - '@better-auth/telemetry@1.7.29'
+  - better-auth@1.7.29
