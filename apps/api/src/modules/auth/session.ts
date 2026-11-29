@@ -15,9 +15,18 @@ export interface SessionInfo {
 /** Resolves the session from request headers (cookie). Null when there is no valid session. */
 export type SessionLookup = (headers: Headers) => Promise<SessionInfo | null>;
 
-export function createSessionLookup(auth: Auth): SessionLookup {
+export interface SessionLookupOptions {
+  /**
+   * Do not extend the session's expiry on this lookup. Used for periodic
+   * background re-checks, so an open socket alone cannot keep a session alive.
+   */
+  readonly disableRefresh?: boolean;
+}
+
+export function createSessionLookup(auth: Auth, options: SessionLookupOptions = {}): SessionLookup {
+  const query = options.disableRefresh === true ? { disableRefresh: true } : undefined;
   return async (headers) => {
-    const result = await auth.api.getSession({ headers });
+    const result = await auth.api.getSession({ headers, ...(query === undefined ? {} : { query }) });
     if (result === null) return null;
     return {
       userId: result.user.id,

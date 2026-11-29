@@ -88,6 +88,9 @@ export const ERROR_CODES = [
   'not-eligible',
   // Privacy_Mode join refused because no relay is configured (R9.5).
   'relay-unavailable',
+  // A `resume` or `restart-ice` was refused without changing any state (stale Match_ID or
+  // generation, not in Reconnect_Grace, not the Offerer, already restarted) (R7.5, R7.9).
+  'request-rejected',
   // Unexpected server failure; no details are exposed.
   'internal',
 ] as const;
@@ -166,7 +169,16 @@ export const serverMessage = z.discriminatedUnion('type', [
     iceConfig: iceConfigSchema,
     renegotiate: renegotiateSchema,
   }),
-  z.strictObject({ v, type: z.literal('negotiation'), ...sig, reason: z.literal('ice-restart') }),
+  // To both peers after an accepted `restart-ice`. Carries a fresh ICE_Config per recipient
+  // (relay-only in Privacy_Mode), applied with `setConfiguration` before the restart, so an
+  // ICE restart never reuses expired TURN credentials.
+  z.strictObject({
+    v,
+    type: z.literal('negotiation'),
+    ...sig,
+    reason: z.literal('ice-restart'),
+    iceConfig: iceConfigSchema,
+  }),
   z.strictObject({ v, type: z.literal('offer'), ...sig, sdp: sdpSchema }),
   z.strictObject({ v, type: z.literal('answer'), ...sig, sdp: sdpSchema }),
   z.strictObject({ v, type: z.literal('ice'), ...sig, candidate: iceCandidateSchema }),

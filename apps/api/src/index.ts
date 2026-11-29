@@ -1,11 +1,10 @@
 /**
- * Node.js entry point (R1.2, R1.4). Loads the config once, builds the app and
- * listens on `config.host:config.port`. The config loader already restricts
- * HOST to loopback outside production, so development never binds a public
- * interface.
+ * Node.js entry point (R1.2, R1.4). Loads the config once, opens the database,
+ * builds the shared runtime (`runtime.ts`) and listens on
+ * `config.host:config.port`. The config loader already restricts HOST to
+ * loopback outside production, so development never binds a public interface.
  */
 import { serve } from '@hono/node-server';
-import { createApp } from './app';
 import { loadConfigOrExit } from './infrastructure/config';
 import { openDatabase, type DatabaseHandle } from './infrastructure/database/client';
 import { MIGRATIONS_FOLDER } from './infrastructure/database/migrate';
@@ -15,7 +14,10 @@ import {
   type JournalEntry,
 } from './infrastructure/database/pendingMigrations';
 import { createLogger } from './infrastructure/logger';
+import { createNodeWebSocket } from './infrastructure/websocket';
+import { createIceCredentialProvider, IceConfigurationError } from './infrastructure/ice/iceCredentialProvider';
 import { createAuth } from './modules/auth/auth';
+import { createServerRuntime } from './runtime';
 
 const config = loadConfigOrExit();
 const logger = createLogger();
@@ -51,11 +53,38 @@ function openDatabaseOrExit(): DatabaseHandle {
 /** Kept open for the process lifetime and closed on shutdown after the server stops. */
 const database = openDatabaseOrExit();
 const auth = createAuth({ db: database.db, config, logger });
-const app = createApp({ config, logger, auth, db: database.db });
-
-const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, () => {
-  logger.info('server.listening');
+/** Fails startup with a message that names no URL or secret. */
+function createIceCredentialProviderOrExit() {
+  try {
+    return createIceCredentialProvider(config);
+  } catch (error) {
+    console.error(error instanceof IceConfigurationError ? `ICE: ${error.message}` : 'ICE: invalid configuration');
+    process.exit(1);
+  }
+}
+const iceCredentialProvider = createIceCredentialProviderOrExit();
+const webSocket = createNodeWebSocket();
+const runtime = createServerRuntime({
+  config,
+  logger,
+  db: database.db,
+  auth,
+  ice: iceCredentialProvider,
+  upgradeWebSocket: webSocket.upgradeWebSocket,
 });
+
+const server = serve(
+  {
+    fetch: runtime.app.fetch,
+    hostname: config.host,
+    port: config.port,
+    websocket: { server: webSocket.server },
+  },
+  () => {
+    logger.info('server.listening');
+  },
+);
+runtime.start();
 
 server.on('error', (error: NodeJS.ErrnoException) => {
   // Only the errno code (e.g. `eaddrinuse`) is logged, never the message.
@@ -69,6 +98,7 @@ function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info('server.stopping');
+  runtime.stop();
   server.close(() => {
     database.close();
     process.exit(0);

@@ -135,7 +135,7 @@ const validServerMessages: Record<ServerMessageType, ServerMessage> = {
     renegotiate: 'ice-restart',
   },
   'partner-resumed': { v: 1, type: 'partner-resumed', matchId, gen: 2, iceConfig, renegotiate: 'ice-restart' },
-  negotiation: { v: 1, type: 'negotiation', matchId, gen: 2, reason: 'ice-restart' },
+  negotiation: { v: 1, type: 'negotiation', matchId, gen: 2, reason: 'ice-restart', iceConfig },
   offer: { v: 1, type: 'offer', matchId, gen: 1, sdp },
   answer: { v: 1, type: 'answer', matchId, gen: 1, sdp },
   ice: { v: 1, type: 'ice', matchId, gen: 1, candidate: { candidate: '' } },
@@ -230,6 +230,7 @@ describe('invalid fields', () => {
     rejectServer({ ...validServerMessages['match-resumed'], renegotiate: 'reload' });
     rejectServer({ ...validServerMessages['match-ended'], reason: 'kicked' });
     rejectServer({ ...validServerMessages.negotiation, reason: 'fresh' });
+    rejectServer({ v: 1, type: 'negotiation', matchId, gen: 2, reason: 'ice-restart' });
     rejectServer({ ...validServerMessages.error, code: 'teapot' });
     rejectServer({ ...validServerMessages.error, message: 'x'.repeat(MAX_ERROR_MESSAGE_LENGTH + 1) });
     rejectServer({ ...validServerMessages.hello, state: { kind: 'resumable', matchId } });

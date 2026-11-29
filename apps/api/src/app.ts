@@ -8,7 +8,15 @@ import type { Auth } from './modules/auth/auth';
 import { mountAuthRoutes } from './modules/auth/routes';
 import { createSessionLookup } from './modules/auth/session';
 import { createSignInLimiter } from './modules/auth/signInLimiter';
+import type { SignalingConnectionHandler } from './modules/signaling/connection';
+import { mountSignalingRoutes, type SignalingUpgrade } from './modules/signaling/routes';
 import { mountUsersRoutes } from './modules/users/routes';
+
+/** Runtime WebSocket support for `/ws`. The route is mounted only with both `auth` and `signaling`. */
+export interface SignalingDependencies {
+  readonly upgradeWebSocket: SignalingUpgrade;
+  readonly handler: SignalingConnectionHandler;
+}
 
 export interface AppDependencies {
   readonly config: ApiConfig;
@@ -17,6 +25,7 @@ export interface AppDependencies {
   readonly auth?: Auth;
   /** Database for the users module. Users routes are mounted only with both `auth` and `db`. */
   readonly db?: AppDatabase;
+  readonly signaling?: SignalingDependencies;
 }
 
 /**
@@ -27,17 +36,22 @@ export interface AppDependencies {
  * Modules mount their routes here as later tasks add them. There are no debug
  * or unauthenticated development routes (R16.3).
  */
-export function createApp({ config, logger, auth, db }: AppDependencies): Hono {
+export function createApp({ config, logger, auth, db, signaling }: AppDependencies): Hono {
   const app = new Hono();
+  const allowedOrigins = resolveAllowedOrigins(config);
 
-  app.use('/api/*', originGuard(resolveAllowedOrigins(config)));
+  app.use('/api/*', originGuard(allowedOrigins));
 
   if (auth !== undefined) {
     mountAuthRoutes(app, auth, {
       signInLimiter: createSignInLimiter(),
       clientIp: createClientIpResolver(config.trustedProxies),
     });
-    if (db !== undefined) mountUsersRoutes(app, { db, getSession: createSessionLookup(auth) });
+    const getSession = createSessionLookup(auth);
+    if (db !== undefined) mountUsersRoutes(app, { db, getSession });
+    if (signaling !== undefined) {
+      mountSignalingRoutes(app, { allowedOrigins, getSession, logger, ...signaling });
+    }
   }
 
   app.notFound((c) => c.json({ error: 'not-found' }, 404));

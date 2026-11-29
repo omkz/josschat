@@ -121,7 +121,8 @@ export const serverMessage = z.discriminatedUnion('type', [
             renegotiate: z.enum(['ice-restart', 'fresh']) }),               // to the returning Tester
   z.object({ v: z.literal(1), type: z.literal('partner-resumed'), ...sig, iceConfig: iceConfigSchema,
             renegotiate: z.enum(['ice-restart', 'fresh']) }),               // to the waiting partner
-  z.object({ v: z.literal(1), type: z.literal('negotiation'), ...sig, reason: z.literal('ice-restart') }),
+  z.object({ v: z.literal(1), type: z.literal('negotiation'), ...sig, reason: z.literal('ice-restart'),
+            iceConfig: iceConfigSchema }),                                   // to both after restart-ice
   z.object({ v: z.literal(1), type: z.literal('offer'), ...sig, sdp: sdpSchema }),
   z.object({ v: z.literal(1), type: z.literal('answer'), ...sig, sdp: sdpSchema }),
   z.object({ v: z.literal(1), type: z.literal('ice'), ...sig, candidate: iceCandidateSchema }),
@@ -133,7 +134,7 @@ export const serverMessage = z.discriminatedUnion('type', [
 ]);
 ```
 
-`matchIdSchema`, `sdpSchema` and `iceCandidateSchema` are length-bounded strings/objects so a single message always fits `MAX_SIGNALING_MESSAGE_BYTES`. The implementation uses strict objects (unknown keys rejected). `matchIdSchema` is 16 to 64 URL-safe characters; `sdpSchema` is ASCII (plus CR/LF) whose JSON-encoded form is at most 15,000 bytes; `iceConfigSchema` is `{ iceServers }` with at most 4 servers of at most 4 `stun:`/`turn:` URLs each. `errorCodeSchema` is one of `oversize`, `invalid-json`, `schema`, `unsupported-version`, `rate-limited`, `attestation-required`, `not-eligible`, `relay-unavailable`, `internal`. Both resumption messages carry a fresh ICE_Config so each peer applies new TURN credentials. `match-resumed.privacyMode` echoes the returning Tester's join-time Privacy_Mode, so a Peer_Connection rebuilt after a page reload keeps the relay-only policy.
+`matchIdSchema`, `sdpSchema` and `iceCandidateSchema` are length-bounded strings/objects so a single message always fits `MAX_SIGNALING_MESSAGE_BYTES`. The implementation uses strict objects (unknown keys rejected). `matchIdSchema` is 16 to 64 URL-safe characters; `sdpSchema` is ASCII (plus CR/LF) whose JSON-encoded form is at most 15,000 bytes; `iceConfigSchema` is `{ iceServers }` with at most 4 servers of at most 4 `stun:`/`turn:` URLs each. `errorCodeSchema` is one of `oversize`, `invalid-json`, `schema`, `unsupported-version`, `rate-limited`, `attestation-required`, `not-eligible`, `relay-unavailable`, `request-rejected` (a refused `resume` or `restart-ice`; no state changed), `internal`. Both resumption messages and `negotiation` carry a fresh ICE_Config per recipient (relay-only in Privacy_Mode) so each peer applies new TURN credentials and an ICE restart never reuses expired ones. `match-resumed.privacyMode` echoes the returning Tester's join-time Privacy_Mode, so a Peer_Connection rebuilt after a page reload keeps the relay-only policy.
 
 #### Negotiation_Generation (server-authoritative)
 
@@ -149,7 +150,9 @@ The API_Server owns the generation of each Match; clients never increment it. It
 
 #### ICE restart flow (R7.9)
 
-On `iceConnectionState === 'failed'` the Offerer sends `restart-ice { matchId, gen }`. The server accepts it only from the Offerer of the Current_Match at the current generation and at most once per generation, increments the generation and sends `negotiation { matchId, gen, reason: 'ice-restart' }` to both. The Offerer then sends `createOffer({ iceRestart: true })` at the new generation; the Answerer waits and answers. Both start `ICE_RESTART_GRACE_MS`; if not connected by then, the Offerer sends `connect-failed { reason: 'ice-failed' }` and the server ends the Match as in R7.8. The Answerer never initiates a restart. `peer-connected` tells the server the Match reached connected, which stops the server-side Connect_Timeout reaper.
+On `iceConnectionState === 'failed'` the Offerer sends `restart-ice { matchId, gen }`. The server accepts it only from the Offerer of the Current_Match at the current generation and at most once per generation, increments the generation and sends `negotiation { matchId, gen, reason: 'ice-restart', iceConfig }` to both, each with a freshly issued ICE_Config that the peer applies with `setConfiguration` before restarting ICE. The Offerer then sends `createOffer({ iceRestart: true })` at the new generation; the Answerer waits and answers. Both start `ICE_RESTART_GRACE_MS`; if not connected by then, the Offerer sends `connect-failed { reason: 'ice-failed' }` and the server ends the Match as in R7.8. The Answerer never initiates a restart. `peer-connected` (from either Tester, at the current generation) tells the server the Match reached connected, which stops the server-side Connect_Timeout reaper. Every generation change (accepted `resume` or `restart-ice`) restarts the server-side connect deadline, `CONNECT_TIMEOUT_MS` after a resume and `ICE_RESTART_GRACE_MS` after a restart, so clients send `peer-connected` again once the renegotiated connection is up. The deadline is not enforced while a Reconnect_Grace runs.
+
+**Generation cap.** Resumes and ICE restarts both increment the generation, so "once per generation" alone would allow unbounded recovery attempts. `MAX_NEGOTIATION_GENERATION = 8` bounds both: a `resume` or `restart-ice` that would raise the generation above it ends the Match for both Testers with `match-ended` reason `connect-failed` (as in R7.8; neither is requeued).
 
 `REPORT_REASONS` is a readonly tuple exported for both the Web_App picker and the API validation. A `parseSignalingMessage(raw, schema)` helper enforces the byte-size limit before `JSON.parse`, then validates, returning a typed result or a typed error reason (`oversize | invalid-json | schema | unsupported-version`). The round-trip property (R5.10) holds because every schema field is a JSON-representable scalar.
 
@@ -202,6 +205,8 @@ The registry maps `testerId → { socket, generation }`. Each new Signaling_Sock
 | 1000 | normal | clean close (sign-out, navigate away) |
 | 4000 | `Replaced_Close` | a newer socket of the same Tester replaced this one |
 | 4001 | `unauthorized` | session revoked/expired; triggers "Signed out" on the client |
+| 4002 | `heartbeat-timeout` | two consecutive heartbeats got no `pong` (R5.8) |
+| 1011 | `internal` | the periodic session re-check itself failed; the reconnect upgrade validates the session again |
 | 4008 | `policy` | repeated rate-limit violation or protocol abuse |
 
 The Web_App treats 4000 and 4001 as terminal (no auto-reconnect): 4000 → `replaced` Chat_State with "JossChat is open in another tab" and an explicit reconnect control (R5.11); 4001 → "Signed out" and navigate to Login_View (R3.11). All other closes trigger backoff reconnect (R7.7).
@@ -251,7 +256,9 @@ type Match = { matchId: string; a: string; b: string; offerer: string;
                gen: number;                       // Negotiation_Generation, server-owned
                restartedAtGen: number | null;     // one ICE restart per generation
                createdAt: number; connectedAt: number | null;
+               connectDeadline: number | null;    // per generation; null once connected
                graceUntil: number | null;         // set while one socket is closed
+               away: Set<string>;                 // testers whose socket is closed
                iceForwarded: Record<string, number> }; // per-sender cap ICE_BUFFER_MAX
 type Cooldown = { pairKey: string; expiresAt: number };           // REMATCH_COOLDOWN_MS
 type HistoryEntry = { matchId: string; a: string; b: string; endedAt: number }; // 5-min window
@@ -455,6 +462,7 @@ Dual approach: example/integration tests for concrete behavior and I/O, property
 | `CONNECT_TIMEOUT_MS` | 20 000 | 7.8 |
 | `ICE_RESTART_GRACE_MS` | 10 000 | 7.9 |
 | `INITIAL_NEGOTIATION_GENERATION` | 1 | 8.9 |
+| `MAX_NEGOTIATION_GENERATION` | 8 | 7.9, 8.9 |
 | `BACKOFF_MIN_MS` / `BACKOFF_MAX_MS` | 1 000 / 30 000 | 7.7 |
 | `ICE_BUFFER_MAX` | 100 | 8.6, 8.7 |
 | `TURN_CREDENTIAL_TTL_MS` | 3 600 000 | 9.2 |

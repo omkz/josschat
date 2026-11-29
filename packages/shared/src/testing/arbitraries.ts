@@ -163,7 +163,7 @@ export const serverMessageArbs: ArbitraryPerType<ServerMessage> = {
     iceConfig: iceConfigArb,
     renegotiate: renegotiateArb,
   }),
-  negotiation: rec({ v, type: lit('negotiation'), ...sig, reason: lit('ice-restart') }),
+  negotiation: rec({ v, type: lit('negotiation'), ...sig, reason: lit('ice-restart'), iceConfig: iceConfigArb }),
   offer: rec({ v, type: lit('offer'), ...sig, sdp: sdpArb }),
   answer: rec({ v, type: lit('answer'), ...sig, sdp: sdpArb }),
   ice: rec({ v, type: lit('ice'), ...sig, candidate: iceCandidateArb }),
