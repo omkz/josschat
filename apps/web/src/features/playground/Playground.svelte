@@ -15,11 +15,13 @@
   import { createShieldVisual } from '../../engines/render/effects/shieldVisual';
   import { describeCameraStatus } from './cameraStatus';
   import {
+    canRetryTracking,
     describeCaptureStatus,
     describeTracking,
     EFFECT_LABELS,
     LOOP_ERROR_MESSAGE,
     RESUMED_NOTICE,
+    TRACKING_ERROR_MESSAGE,
   } from './captureStatus';
   import { createPlaygroundOrchestrator, type OrchestratorSnapshot } from './orchestrator';
   import { DEFAULT_ACTIVE_EFFECT, EFFECT_DEFINITIONS, EFFECT_IDS, type ActiveEffectId } from './effects';
@@ -112,6 +114,10 @@
   const fallbackControls = $derived(describeFallbackControls(loop.fallback, cameraState, loop.phase));
   const effectStateLine = $derived(describeEffectStates(loop.activeEffect, loop.effectStates));
   const renderErrorMessage = $derived(renderError === null ? null : describeRenderError(renderError));
+  // Tracking-stage failure (Requirement 15.4): rendering and the Fallback_Controls keep running.
+  const trackingFailed = $derived(loop.error?.component === 'tracking');
+  // Retry control for a model-load error (Requirement 4.9) or a tracking failure (Requirement 15.4).
+  const showTrackingRetry = $derived(canRetryTracking(cameraState, loop));
 
   // Live regions (Requirement 14.8). The announcer decides the text; this view
   // owns its one recheck timer for the tracking debounce.
@@ -147,6 +153,8 @@
       models: loop.models,
       tracked: loop.tracked,
       renderError,
+      failedModels: loop.failedModels,
+      trackingFailed: loop.error?.component === 'tracking',
     };
     untrack(() => announce(input));
     return clearAnnounceTimer;
@@ -224,6 +232,11 @@
   /** Same Action_Reducer entry point as gestures (Requirement 11.7); the snapshot mirrors the result. */
   function activateFallback(id: FallbackControlId): void {
     session.dispatchFallback(id);
+  }
+
+  function retryTracking(): void {
+    session.retryTracking();
+    void keepFocus();
   }
 
   function dismissNotice(): void {
@@ -319,6 +332,8 @@
 
       {#if loop.phase === 'error'}
         <p class="alert">{LOOP_ERROR_MESSAGE}</p>
+      {:else if cameraState === 'active' && trackingFailed}
+        <p class="alert">{TRACKING_ERROR_MESSAGE}</p>
       {/if}
       {#if renderErrorMessage !== null}
         <p class="alert">{renderErrorMessage}</p>
@@ -335,6 +350,11 @@
           <button type="button" class="primary" onclick={startCamera}>Start camera</button>
         {:else if status.primaryAction === 'retry'}
           <button type="button" class="primary" onclick={startCamera}>Retry camera</button>
+        {/if}
+        {#if showTrackingRetry}
+          <button type="button" onclick={retryTracking}>
+            {trackingFailed ? 'Restart tracking' : 'Retry loading models'}
+          </button>
         {/if}
         {#if status.canStop}
           <button type="button" onclick={stopCamera}>

@@ -18,14 +18,27 @@
  *   only. The orchestrator holds no Camera_Controller reference, so a page
  *   hide can never stop camera tracks (Requirements 6.6, 6.15).
  * - `stop()` is the user-visible stop path (camera stopped, lost or failed):
- *   it cancels the frame and returns every effect reducer to neutral. Engine
- *   disposal belongs to the owner of the engines (`Playground.svelte`).
+ *   it cancels the frame, closes every MediaPipe task instance (Requirement
+ *   15.3) and returns every effect reducer to neutral. Engine disposal
+ *   belongs to the owner of the engines (`Playground.svelte`).
  *
  * Tick order: scheduler (new-frame check, due models, inference) → gesture
  * step → event routing into the Action_Reducers → Fireball timer tick →
- * Quality_Controller → `Render_Engine.render`. A throw anywhere in a tick stops
- * the loop and enters `phase: "error"` instead of silently losing the frame
- * callback.
+ * Quality_Controller → `Render_Engine.render`.
+ *
+ * Loop errors (Requirement 15.4; see `LoopComponent`). The tick has two
+ * stages with separate error handling. A throw in the tracking stage
+ * (inference, hand identities, gestures, gesture routing) stops tracking only:
+ * `error.component` is `"tracking"`, the phase stays `running`, rendering and
+ * the Fallback_Controls keep working, and `retryTracking` restarts tracking.
+ * A throw anywhere else in the tick cancels the frame and enters
+ * `phase: "error"` with `error.component === "render"` instead of silently
+ * losing the frame callback; `stop()` then `start()` retries. The cause is
+ * kept in the snapshot for diagnostics only and is never logged here.
+ *
+ * Model-load errors (Requirement 4.9) leave the loop running and publish
+ * `models: "error"` with `failedModels` naming the failed models;
+ * `retryTracking` reloads them.
  *
  * Fallback_Controls (Requirements 11.2, 11.5, 11.7). `dispatchFallback` runs
  * synchronously between frames at the current effect time and submits through
@@ -121,7 +134,12 @@ import {
 import type { RenderEngine } from "../../engines/render/renderEngine";
 import type { RenderHand, RenderInput, RenderLandmark } from "../../engines/render/effectVisual";
 import { createFrameScheduler, type FrameScheduler } from "../../engines/scheduler/frameScheduler";
-import type { TrackingEngine, TrackingModel } from "../../engines/tracking/trackingEngine";
+import {
+  ModelLoadError,
+  type ProcessFrameStatus,
+  type TrackingEngine,
+  type TrackingModel,
+} from "../../engines/tracking/trackingEngine";
 import type { NormalizedPoint } from "../../engines/tracking/types";
 import { DEFAULT_ACTIVE_EFFECT, EFFECT_DEFINITIONS, type ActiveEffectId } from "./effects";
 import {
@@ -162,8 +180,20 @@ export type LoopPhase = "idle" | "running" | "paused" | "error" | "disposed";
 /** Load status of the Active_Effect's tracking models. */
 export type ModelStatus = "idle" | "loading" | "ready" | "error";
 
+/**
+ * Component whose per-frame step threw (Requirement 15.4):
+ * - `tracking`: the tracking stage (inference, hand identities, gestures and
+ *   gesture routing). Tracking stops; rendering, the Action_Reducers and the
+ *   Fallback_Controls keep running. `phase` stays `running` or `paused`.
+ * - `render`: everything after the tracking stage (Fireball timers, quality,
+ *   `Render_Engine.render`). The whole frame loop stops (`phase: "error"`);
+ *   every Fallback_Control depends on it (fallbackAvailability.ts "Gate").
+ */
+export type LoopComponent = "tracking" | "render";
+
 export interface OrchestratorError {
   readonly kind: "tick-failed";
+  readonly component: LoopComponent;
   /** For diagnostics only. Never contains media or landmark data. */
   readonly cause: unknown;
 }
@@ -173,6 +203,11 @@ export interface OrchestratorSnapshot {
   readonly phase: LoopPhase;
   readonly activeEffect: ActiveEffectId;
   readonly models: ModelStatus;
+  /**
+   * Models whose load failed, in `"face"`, `"hand"` order; non-empty exactly
+   * when `models === "error"` (Requirement 4.9). `retryTracking` reloads them.
+   */
+  readonly failedModels: readonly TrackingModel[];
   /** True when the Active_Effect's tracking subject (hand for Spell, face for Ghost) is tracked. */
   readonly tracked: boolean;
   readonly qualityTier: QualityTierName;
@@ -257,9 +292,10 @@ export interface PlaygroundOrchestrator {
   start(video: HTMLVideoElement): void;
   /**
    * User-visible stop: cancels the frame, cancels pending model loads, pauses
-   * tracking (dropping published landmarks and smoothing history) and resets
-   * every effect reducer and gesture state to neutral. Engines stay
-   * initialized so a restart does not reload models or rebuild GPU objects.
+   * tracking (dropping published landmarks and smoothing history), closes
+   * every MediaPipe task instance (Requirement 15.3) and resets every effect
+   * reducer and gesture state to neutral. The Render_Engine stays initialized
+   * so a restart does not rebuild GPU objects; `start` reloads the models.
    */
   stop(): void;
   /** Forwarded from the single `visibilitychange` listener (Requirement 6.6). */
@@ -282,6 +318,15 @@ export interface PlaygroundOrchestrator {
    * `accepted` flag; a rejected action changes nothing.
    */
   dispatchFallback(id: FallbackControlId): boolean;
+  /**
+   * Retry control for tracking (Requirements 4.9, 15.4). Accepted only while
+   * a camera loop exists (`running` or `paused`) and tracking is unavailable:
+   * a model load failed (`models: "error"`) or the tracking stage threw
+   * (`error.component === "tracking"`). Clears a tracking error, resumes
+   * tracking (on show when paused) and reloads the Active_Effect's models;
+   * already loaded models are kept. Returns whether a retry started.
+   */
+  retryTracking(): boolean;
   /**
    * Diagnostics measurements, recorded every tick whether or not the panel is
    * visible (Requirement 12.4). Read at a throttled rate; never published per frame.
@@ -381,6 +426,19 @@ interface MutableRenderInput {
 
 const NEVER_REDUCED_MOTION = (): boolean => false;
 const NO_HANDS: GestureInput["hands"] = Object.freeze([]);
+const NO_MODELS: readonly TrackingModel[] = Object.freeze([]);
+const MODEL_ORDER: readonly TrackingModel[] = Object.freeze(["face", "hand"]);
+
+/**
+ * Models named by a load rejection, in `"face"`, `"hand"` order. Falls back to
+ * the required models that are not loaded when the rejection is not a
+ * `ModelLoadError`, so the result is never empty.
+ */
+function failedModelsOf(cause: unknown, required: readonly TrackingModel[], loaded: readonly TrackingModel[]): readonly TrackingModel[] {
+  const named = cause instanceof ModelLoadError ? cause.models : required.filter((m) => !loaded.includes(m));
+  const ordered = MODEL_ORDER.filter((m) => named.includes(m));
+  return Object.freeze(ordered.length > 0 ? ordered : MODEL_ORDER.filter((m) => required.includes(m)));
+}
 
 export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOptions): PlaygroundOrchestrator {
   const { tracking, render, frames, now: clock, isPageHidden } = options;
@@ -414,6 +472,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   let appliedTier: QualityTierName | null = null;
   let fpsWindowStart: number | null = null;
   let fpsFrames = 0;
+  // Set when the tracking stage threw; cleared by `retryTracking`, `stop` and `start`.
+  let trackingFailed = false;
 
   const renderHandSlots: MutableRenderHand[] = [];
   const renderInput: MutableRenderInput = {
@@ -431,6 +491,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     phase: "idle",
     activeEffect,
     models: "idle",
+    failedModels: NO_MODELS,
     tracked: false,
     qualityTier: getQualityTier(quality).name,
     compositeMayBeFrozen: false,
@@ -573,7 +634,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     const generation = ++loadGeneration;
     const required = EFFECT_MODELS[activeEffect];
     const before = new Set(tracking.getLoadedModels());
-    publish({ models: "loading" });
+    publish({ models: "loading", failedModels: NO_MODELS });
     tracking.setActiveModels(required).then(
       () => {
         if (generation !== loadGeneration) return;
@@ -586,10 +647,14 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         // A superseded call resolves without loading; only report ready when everything is there.
         publish({ models: required.every((m) => loaded.includes(m)) ? "ready" : "loading" });
       },
-      () => {
+      (cause: unknown) => {
         if (generation !== loadGeneration) return;
+        // Models that did load stay registered and are reused by `retryTracking`.
+        for (const model of tracking.getLoadedModels()) {
+          if (!before.has(model)) scheduler.resetModelInstance(model);
+        }
         refreshDelegates();
-        publish({ models: "error" });
+        publish({ models: "error", failedModels: failedModelsOf(cause, required, tracking.getLoadedModels()) });
       },
     );
   }
@@ -640,28 +705,97 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     return renderInput;
   }
 
-  function tick(source: HTMLVideoElement): void {
+  // Latest tracking-stage output, read by the render stage of the same tick.
+  let stageHands: GestureInput["hands"] = NO_HANDS;
+  let stageFace: GestureInput["face"] = null;
+  // Reused per tick: an inference error caught inside the scheduler's runner.
+  const inference: { failed: boolean; cause: unknown } = { failed: false, cause: undefined };
+
+  /**
+   * Scheduler runner. An inference error is recorded for the tracking stage
+   * instead of propagating, so the scheduler still returns this tick's render
+   * delta; the failed model reports `busy` (not advanced, frame dropped) and
+   * no further model runs in this tick.
+   */
+  function runInference(source: HTMLVideoElement, model: TrackingModel, timestampMs: number): ProcessFrameStatus {
+    if (inference.failed) return "busy";
+    try {
+      return tracking.processFrame(model, source, timestampMs);
+    } catch (cause: unknown) {
+      inference.failed = true;
+      inference.cause = cause;
+      return "busy";
+    }
+  }
+
+  /**
+   * Tracking stage: inference, hand identities, gestures and gesture routing.
+   * Sets `stageHands` / `stageFace`. Not called after a tracking failure.
+   */
+  function trackingStage(source: HTMLVideoElement, now: number): void {
     const models = EFFECT_MODELS[activeEffect];
-    const tier = getQualityTier(quality);
-    const t = scheduler.tick({
-      source,
-      models,
-      cadence: tier,
-      run: (model, timestampMs) => tracking.processFrame(model, source, timestampMs),
-    });
-    const now = t.now;
-    diagnostics.recordTick(t, source.videoWidth, source.videoHeight);
     // Kept bounded; hand loss is dispatched from Gesture_Engine events only.
     tracking.drainExpiredHandIds();
-
-    const hands = models.includes("hand") ? tracking.getLatestHands().hands : NO_HANDS;
-    const face = models.includes("face") ? tracking.getLatestFace().face : null;
+    stageHands = models.includes("hand") ? tracking.getLatestHands().hands : NO_HANDS;
+    stageFace = models.includes("face") ? tracking.getLatestFace().face : null;
     const lock = fireballLockOf(effects.fireball);
     const fireballState = effects.fireball.state;
     const frameAspect = source.videoWidth > 0 && source.videoHeight > 0 ? source.videoWidth / source.videoHeight : 1;
-    const step = stepGestures(gesture, { hands, face, activeEffect, fireballState, fireballLock: lock, frameAspect }, now);
+    const step = stepGestures(
+      gesture,
+      { hands: stageHands, face: stageFace, activeEffect, fireballState, fireballLock: lock, frameAspect },
+      now,
+    );
     gesture = step.state;
     effects = routeGestureEvents(effects, step, lock, fireballState);
+  }
+
+  /**
+   * Requirement 15.4 for the tracking stage: tracking stops (pending loads
+   * cancelled, published landmarks dropped), every tracked hand ends through
+   * the normal routing so a Gesture_Driven_Sequence ends and a gesture-raised
+   * Shield lowers exactly as on hand loss, while Manual_Sequences, rendering
+   * and the Fallback_Controls keep working. Never logs the cause.
+   */
+  function enterTrackingFailed(cause: unknown, now: number): void {
+    trackingFailed = true;
+    loadGeneration += 1;
+    tracking.cancelPendingLoads();
+    tracking.pause();
+    stageHands = NO_HANDS;
+    stageFace = null;
+    flushGestures(now);
+    publish({
+      error: { kind: "tick-failed", component: "tracking", cause },
+      models: "idle",
+      failedModels: NO_MODELS,
+      tracked: false,
+    });
+  }
+
+  function tick(source: HTMLVideoElement): void {
+    const models = trackingFailed ? NO_MODELS : EFFECT_MODELS[activeEffect];
+    const tier = getQualityTier(quality);
+    inference.failed = false;
+    inference.cause = undefined;
+    const t = scheduler.tick({ source, models, cadence: tier, run: (model, timestampMs) => runInference(source, model, timestampMs) });
+    const now = t.now;
+    diagnostics.recordTick(t, source.videoWidth, source.videoHeight);
+
+    if (!trackingFailed) {
+      // A throw from `enterTrackingFailed` itself propagates and stops the whole loop.
+      if (inference.failed) {
+        enterTrackingFailed(inference.cause, now);
+      } else {
+        try {
+          trackingStage(source, now);
+        } catch (cause: unknown) {
+          enterTrackingFailed(cause, now);
+        }
+      }
+    }
+    const hands = stageHands;
+    const face = stageFace;
     if (activeEffect === "spell") {
       const ticked = reduceFireball(effects.fireball, { type: "tick", now }).context;
       if (ticked !== effects.fireball) effects = { ...effects, fireball: ticked };
@@ -682,7 +816,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     } catch (cause: unknown) {
       cancelFrame();
       diagnostics.setCaptureState("error");
-      publish({ phase: "error", error: { kind: "tick-failed", cause }, tracked: false });
+      publish({ phase: "error", error: { kind: "tick-failed", component: "render", cause }, tracked: false });
       return;
     }
     requestFrame();
@@ -702,6 +836,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       const phase = snapshot.phase;
       if (phase === "running" || phase === "paused" || phase === "disposed") return;
       video = nextVideo;
+      trackingFailed = false;
       resetTimingBaseline();
       appliedTier = null;
       applyQualityTier(effectNow());
@@ -723,10 +858,15 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       cancelFrame();
       loadGeneration += 1;
       tracking.cancelPendingLoads();
-      // Keeps task instances warm but drops hand identities, smoothing history
-      // and published landmarks, so a restart cannot see the old session's
-      // hands (Requirement 15.5). `start` resumes it.
+      // Drops hand identities, smoothing history and published landmarks, so
+      // a restart cannot see the old session's hands (Requirement 15.5).
+      // `start` resumes it.
       tracking.pause();
+      // Closes every MediaPipe task instance now (the release runs before the
+      // call's first await), so a stopped camera leaves none (Requirement
+      // 15.3). `start` reloads the Active_Effect's models; the WASM fileset
+      // stays cached in the Tracking_Engine.
+      tracking.setActiveModels(NO_MODELS).then(refreshDelegates, () => undefined);
       video = null;
       const stoppedAt = effectNow();
       resetEffects(stoppedAt);
@@ -738,11 +878,13 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         ...effectStatePatch(stoppedAt),
         phase: "idle",
         models: "idle",
+        failedModels: NO_MODELS,
         tracked: false,
         compositeMayBeFrozen: false,
         pausedNotice: false,
         error: null,
       });
+      trackingFailed = false;
     },
 
     setPageHidden(hidden) {
@@ -751,7 +893,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         enterPaused();
       } else if (!hidden && phase === "paused") {
         thawEffectTime();
-        tracking.resume();
+        // A failed tracking stage stays stopped until `retryTracking`.
+        if (!trackingFailed) tracking.resume();
         render.resume();
         resetTimingBaseline();
         diagnostics.setCaptureState("active");
@@ -776,11 +919,27 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       activeEffect = next;
       renderInput.activeEffect = next;
       publish({ activeEffect: next, tracked: false, ...effectStatePatch(switchedAt) });
-      if (phase === "idle") {
+      // After a tracking failure nothing is loaded until `retryTracking`.
+      if (phase === "idle" || trackingFailed) {
         releaseUnneededModels(next);
       } else {
         loadModels();
       }
+    },
+
+    retryTracking() {
+      const phase = snapshot.phase;
+      if (phase !== "running" && phase !== "paused") return false;
+      if (!trackingFailed && snapshot.models !== "error") return false;
+      if (trackingFailed) {
+        trackingFailed = false;
+        // Resumed on show when paused (`setPageHidden`).
+        if (phase === "running") tracking.resume();
+        gesture = createGestureState();
+        publish({ error: null });
+      }
+      loadModels();
+      return true;
     },
 
     getEffects: () => effects,

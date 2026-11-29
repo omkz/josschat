@@ -25,11 +25,14 @@
  *   context-restore timer: `render.dispose()`.
  *
  * Stop versus dispose. `stopCamera()` is the user-visible stop: the camera
- * releases its tracks, the orchestrator cancels the frame, pauses tracking
- * and returns every effect to neutral, while tracking task instances and GPU
- * objects stay warm, so `startCamera()` reaches `active` again without a
- * reload, a model re-fetch or a GPU rebuild. `dispose()` releases everything
- * and is terminal; a later view needs a new session.
+ * releases its tracks, the orchestrator cancels the frame, pauses tracking,
+ * closes every MediaPipe task instance and returns every effect to neutral,
+ * so a stopped camera leaves no track, animation frame or task instance
+ * (Requirement 15.3). GPU objects and the cached WASM fileset stay, so
+ * `startCamera()` reaches `active` again without a page reload or a GPU
+ * rebuild; the Active_Effect's task instances are created again on restart.
+ * `dispose()` releases everything and is terminal; a later view needs a new
+ * session.
  *
  * Page lifecycle. `bindPageLifecycle` uses `pagehide`, not `beforeunload`:
  * `pagehide` fires for every unload and for entry into the back/forward
@@ -72,6 +75,7 @@ export interface PlaygroundSessionEngines {
     | "setActiveEffect"
     | "dismissPausedNotice"
     | "dispatchFallback"
+    | "retryTracking"
     | "dispose"
   > &
     Partial<Pick<PlaygroundOrchestrator, "setCameraSettings" | "diagnostics">>;
@@ -126,11 +130,13 @@ export interface PlaygroundSession {
    */
   connect(): void;
   startCamera(): void;
-  /** User-visible stop; engines stay warm for a restart. */
+  /** User-visible stop: releases tracks, the frame and task instances; GPU objects stay for a restart. */
   stopCamera(): void;
   selectEffect(effect: ActiveEffectId): void;
   /** Fallback_Control activation; returns whether the Action_Reducer accepted it (Requirement 11.7). */
   dispatchFallback(id: FallbackControlId): boolean;
+  /** Retry control after a model-load error or a tracking failure (Requirements 4.9, 15.4); returns whether a retry started. */
+  retryTracking(): boolean;
   dismissPausedNotice(): void;
   attachVideo(video: HTMLVideoElement | null): void;
   getSnapshot(): OrchestratorSnapshot;
@@ -231,6 +237,11 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
     dispatchFallback(id) {
       if (disposed) return false;
       return orchestrator.dispatchFallback(id);
+    },
+
+    retryTracking() {
+      if (disposed) return false;
+      return orchestrator.retryTracking();
     },
 
     dismissPausedNotice() {

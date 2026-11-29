@@ -7,11 +7,12 @@
  * Two regions, both always present in the DOM so assistive technology
  * registers them before their content changes:
  * - polite (`role="status"`): camera state and errors, Paused_State and
- *   resume, tracking-model load failure, tracking tracked/lost;
- * - assertive (`role="alert"`): only the two failures that stop the preview
- *   without user action, the loop error and a render error. Assertive is
- *   justified there because the user may be gesturing at a preview that has
- *   stopped. The visible error text has no live role of its own, so each
+ *   resume, tracking-model load failure (naming the failed models) and its
+ *   retry, tracking tracked/lost;
+ * - assertive (`role="alert"`): only the failures that stop the preview or
+ *   gesture control without user action: the loop error, a tracking-stage
+ *   failure and a render error. Assertive is justified there because the
+ *   user may be gesturing at a preview or a tracker that has stopped. The visible error text has no live role of its own, so each
  *   error is announced once. The assertive region is cleared when no error
  *   is active, so the same error is announced again if it happens again.
  *
@@ -33,7 +34,16 @@
 import type { CameraError, CameraState } from "../../engines/camera/cameraController";
 import type { RenderErrorReason } from "../../engines/render/webgl";
 import { describeCameraStatus } from "./cameraStatus";
-import { describeCaptureStatus, describeTracking, isPausedState, LOOP_ERROR_MESSAGE } from "./captureStatus";
+import type { TrackingModel } from "../../engines/tracking/trackingEngine";
+import {
+  describeCaptureStatus,
+  describeModelLoadError,
+  describeTracking,
+  isPausedState,
+  LOOP_ERROR_MESSAGE,
+  TRACKING_ERROR_MESSAGE,
+  TRACKING_RETRY_ANNOUNCEMENT,
+} from "./captureStatus";
 import type { ActiveEffectId, LoopPhase, ModelStatus } from "./orchestrator";
 
 export const ANNOUNCER_TIMING = Object.freeze({
@@ -47,9 +57,10 @@ export const RESUMED_ANNOUNCEMENT = "The tab is visible again. Rendering and tra
 
 /** Visible and announced text for a render error. */
 export function describeRenderError(reason: RenderErrorReason): string {
-  return reason === "webgl-unsupported"
-    ? "WebGL is not supported in this browser, so the preview and effects cannot be shown."
-    : "Rendering failed. Reload the page to try again.";
+  if (reason === "webgl-unsupported") {
+    return "WebGL not supported. This browser or device cannot show the camera preview and effects.";
+  }
+  return "Rendering failed. Reload the page to try again.";
 }
 
 export interface AnnouncerInput {
@@ -60,6 +71,10 @@ export interface AnnouncerInput {
   readonly models: ModelStatus;
   readonly tracked: boolean;
   readonly renderError: RenderErrorReason | null;
+  /** Models named by a model-load failure (Requirement 4.9); empty or omitted when unknown. */
+  readonly failedModels?: readonly TrackingModel[];
+  /** True when the tracking stage threw and tracking stopped (Requirement 15.4). */
+  readonly trackingFailed?: boolean;
 }
 
 export interface AnnouncerStep {
@@ -89,6 +104,8 @@ export function createAnnouncer(): Announcer {
   let captureKey = "";
   let wasPaused = false;
   let modelErrorAnnounced = false;
+  // Model-load error or tracking failure in the previous step; a change to loading means a retry.
+  let trackingUnavailable = false;
   let trackingEffect: ActiveEffectId | null = null;
   const tracking: TrackingMemory = {
     announced: null,
@@ -149,12 +166,15 @@ export function createAnnouncer(): Announcer {
       const paused = isPausedState(input.cameraState, input.phase);
       const loopLive = input.cameraState === "active" && (input.phase === "running" || input.phase === "paused");
       const modelError = loopLive && input.models === "error";
+      const trackingFailed = loopLive && input.trackingFailed === true;
       const error =
         input.renderError !== null
           ? describeRenderError(input.renderError)
           : input.phase === "error"
             ? LOOP_ERROR_MESSAGE
-            : "";
+            : trackingFailed
+              ? TRACKING_ERROR_MESSAGE
+              : "";
 
       const politeParts: string[] = [];
       let assertive: string | null = null;
@@ -164,6 +184,7 @@ export function createAnnouncer(): Announcer {
         captureKey = capture;
         wasPaused = paused;
         modelErrorAnnounced = modelError;
+        trackingUnavailable = modelError || trackingFailed;
         trackingEffect = input.activeEffect;
         // A visible initial tracking value counts as known, but sets no interval.
         if (loopLive && input.phase === "running" && input.models === "ready") tracking.announced = input.tracked;
@@ -179,11 +200,18 @@ export function createAnnouncer(): Announcer {
       wasPaused = paused;
 
       if (modelError && !modelErrorAnnounced) {
-        politeParts.push(describeTracking({ ...input, phase: "running", models: "error" }) ?? "");
+        politeParts.push(describeModelLoadError(input.failedModels));
       }
       modelErrorAnnounced = modelError;
 
-      const t = stepTracking(input, nowMs, input.phase === "running");
+      // A retry from a model-load error or a tracking failure (Requirements 4.9, 15.4). Also makes a
+      // repeated failure with the same text announce again, since the polite text changed in between.
+      if (trackingUnavailable && loopLive && !modelError && !trackingFailed && input.models === "loading") {
+        politeParts.push(TRACKING_RETRY_ANNOUNCEMENT);
+      }
+      trackingUnavailable = modelError || trackingFailed;
+
+      const t = stepTracking(input, nowMs, input.phase === "running" && !trackingFailed);
       if (t.text !== null) politeParts.push(t.text);
 
       if (error !== assertiveText) {

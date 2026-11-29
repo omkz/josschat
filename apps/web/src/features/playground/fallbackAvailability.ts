@@ -19,10 +19,12 @@
  * every control while the camera is not `active` or no effect loop exists, and
  * otherwise passes the reducer validity through. Tracking model status is
  * deliberately not an input: the controls keep working when the models are
- * missing or failed to load (Requirement 11.5). In the loop `error` phase the
- * controls are disabled too, because every Fallback_Control depends on the
- * failed loop: it renders the result and drives the Fireball flight and
- * cooldown timers, so an action would change invisible state that cannot finish.
+ * missing or failed to load (Requirement 11.5), and after a tracking-stage
+ * failure, which leaves the phase `running` (orchestrator.ts "Loop errors").
+ * In the loop `error` phase (render-stage failure) the controls are disabled,
+ * because every Fallback_Control depends on the failed loop: it renders the
+ * result and drives the Fireball flight and cooldown timers, so an action
+ * would change invisible state that cannot finish (Requirement 15.4).
  */
 import type { CameraState } from "../../engines/camera/cameraController";
 import { reduceFireball, type FireballAction, type FireballState } from "../../engines/effects/fireball";

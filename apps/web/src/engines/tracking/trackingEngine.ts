@@ -105,8 +105,9 @@ export interface TrackingEngine {
   getLoadedModels(): TrackingModel[];
   /**
    * Makes every in-flight load stale without releasing loaded models, for a
-   * camera stop while models are loading (Requirement 4.13). Loaded models
-   * stay warm across a camera stop/restart.
+   * camera stop while models are loading (Requirement 4.13). Releasing the
+   * loaded models is a separate `setActiveModels([])` call; the Playground
+   * makes it on camera stop (Requirement 15.3).
    */
   cancelPendingLoads(): void;
   /**

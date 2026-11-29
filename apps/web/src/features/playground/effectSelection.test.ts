@@ -297,25 +297,28 @@ describe("effect selection without a camera loop", () => {
     expect(s.tracking.getLoadedModels()).toEqual(["face", "hand"]);
   });
 
-  it("after a camera stop, switching releases unneeded models and keeps the shared hand model warm", async () => {
+  it("after a camera stop no task instance is loaded, switching loads nothing and start loads the selected Effect's models", async () => {
     const s = setup("ghost");
     await startLoaded(s);
-    s.orchestrator.stop();
     const [hand] = s.mock.tasks("hand");
     const [face] = s.mock.tasks("face");
+    s.orchestrator.stop();
+    // Requirement 15.3: the stop itself closes every instance.
+    expect(face!.closed).toBe(1);
+    expect(hand!.closed).toBe(1);
+    expect(s.tracking.getLoadedModels()).toEqual([]);
 
     s.orchestrator.setActiveEffect("spell");
-    expect(face!.closed).toBe(1);
-    expect(hand!.closed).toBe(0);
-    expect(s.tracking.getLoadedModels()).toEqual(["hand"]);
-
-    // Switching back while stopped loads nothing; start loads the face model.
     s.orchestrator.setActiveEffect("ghost");
+    s.orchestrator.setActiveEffect("spell");
     await flushPromises();
     expect(s.mock.createCount("face")).toBe(1);
-    await startLoaded(s);
-    expect(s.mock.createCount("face")).toBe(2);
     expect(s.mock.createCount("hand")).toBe(1);
+
+    await startLoaded(s);
+    expect(s.tracking.getLoadedModels()).toEqual(["hand"]);
+    expect(s.mock.createCount("face")).toBe(1);
+    expect(s.mock.createCount("hand")).toBe(2);
   });
 
   it("is a no-op after dispose", () => {
@@ -414,43 +417,45 @@ describe("model release rule across switches (4.3, 7.3, 15.2, 17.19)", () => {
     }
   });
 
-  it("never releases or reloads the hand model, because every M1 Effect needs it", async () => {
+  it("never releases or reloads the hand model on a switch, because every M1 Effect needs it", async () => {
     // Ghost and Spell both require the hand model, so "release the hand model when the
     // new Effect does not need it" cannot trigger in M1. The release itself is covered by
     // trackingEngine.test.ts ("keeps a still-required model and releases models the new
     // effect does not need", "releasing the hand model clears hand state ...").
     for (const id of EFFECT_IDS) expect(EFFECT_DEFINITIONS[id].models).toContain("hand");
 
+    // A camera stop closes it (Requirement 15.3); each camera session then
+    // keeps one hand instance across every switch.
     const s = setup("spell");
-    await startLoaded(s);
-    const [hand] = s.mock.tasks("hand");
-    const steps: (ActiveEffectId | "stop" | "start")[] = [
-      "ghost",
-      "spell",
-      "ghost",
-      "stop",
-      "spell",
-      "ghost",
-      "start",
-      "spell",
-      "stop",
-      "ghost",
-      "spell",
-      "start",
-      "ghost",
+    const sessions: (ActiveEffectId | "stop" | "start")[][] = [
+      ["ghost", "spell", "ghost", "stop", "spell", "ghost"],
+      ["start", "spell", "ghost", "stop", "ghost", "spell"],
+      ["start", "ghost"],
     ];
-    for (const step of steps) {
-      if (step === "stop") s.orchestrator.stop();
-      else if (step === "start") s.orchestrator.start(s.video);
-      else s.orchestrator.setActiveEffect(step);
-      await flushPromises();
-      s.mock.settleAll();
-      await flushPromises();
-      s.frame();
-      expect(s.tracking.getLoadedModels()).toContain("hand");
-      expect(hand!.closed).toBe(0);
+    for (const [index, steps] of sessions.entries()) {
+      if (index === 0) await startLoaded(s);
+      let hand: { closed: number } | undefined;
+      for (const step of steps) {
+        if (step === "stop") s.orchestrator.stop();
+        else if (step === "start") s.orchestrator.start(s.video);
+        else s.orchestrator.setActiveEffect(step);
+        await flushPromises();
+        s.mock.settleAll();
+        await flushPromises();
+        s.frame();
+        const running = s.orchestrator.getSnapshot().phase === "running";
+        if (!running) {
+          expect(s.tracking.getLoadedModels()).toEqual([]);
+          expect(hand?.closed).toBe(1);
+          continue;
+        }
+        hand ??= s.mock.tasks("hand")[index];
+        expect(s.tracking.getLoadedModels()).toContain("hand");
+        expect(hand!.closed).toBe(0);
+      }
     }
-    expect(s.mock.createCount("hand")).toBe(1);
+    // One instance per camera session, never one per switch.
+    expect(s.mock.createCount("hand")).toBe(3);
     expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "running", activeEffect: "ghost", models: "ready" });
   });
 });

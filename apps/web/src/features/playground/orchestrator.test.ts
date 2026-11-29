@@ -13,7 +13,7 @@ import { QUALITY } from "../../engines/quality/qualityController";
 import { RENDER_TIMING } from "../../engines/render/renderTiming";
 import type { NormalizedPoint, TrackedHandObservation } from "../../engines/tracking/types";
 import type { RenderInput } from "../../engines/render/effectVisual";
-import type { ProcessFrameStatus, TrackingModel } from "../../engines/tracking/trackingEngine";
+import { ModelLoadError, type ProcessFrameStatus, type TrackingModel } from "../../engines/tracking/trackingEngine";
 import { describeCameraStatus } from "./cameraStatus";
 import {
   describeCaptureStatus,
@@ -73,7 +73,13 @@ interface ScriptedHand {
   readonly points: readonly NormalizedPoint[];
 }
 
-function createTracking(options: { failLoad?: boolean; hands?: () => readonly ScriptedHand[] } = {}) {
+function createTracking(
+  options: {
+    failLoad?: boolean | (() => boolean);
+    throwOnProcess?: () => boolean;
+    hands?: () => readonly ScriptedHand[];
+  } = {},
+) {
   const loaded = new Set<TrackingModel>();
   const calls = { pause: 0, resume: 0, processFrame: [] as TrackingModel[], cancelPendingLoads: 0 };
   let paused = false;
@@ -81,7 +87,10 @@ function createTracking(options: { failLoad?: boolean; hands?: () => readonly Sc
   let latestHands: TrackedHandObservation[] = [];
   const tracking: OrchestratorTracking = {
     async setActiveModels(models) {
-      if (options.failLoad) throw new Error("load failed");
+      const fail = typeof options.failLoad === "function" ? options.failLoad() : options.failLoad;
+      // Like the real engine: unneeded models are released before the first await.
+      for (const m of [...loaded]) if (!models.includes(m)) loaded.delete(m);
+      if (fail) throw new ModelLoadError(models.map((model) => ({ model, cause: new Error("load failed") })));
       for (const m of models) loaded.add(m);
     },
     getLoadedModels: () => (["face", "hand"] as TrackingModel[]).filter((m) => loaded.has(m)),
@@ -91,6 +100,7 @@ function createTracking(options: { failLoad?: boolean; hands?: () => readonly Sc
     processFrame(model, _video, timestampMs): ProcessFrameStatus {
       calls.processFrame.push(model);
       if (paused) return "paused";
+      if (options.throwOnProcess?.()) throw new Error("inference failed");
       if (!loaded.has(model)) return "not-loaded";
       if (model === "hand" && options.hands) {
         latestHands = options.hands().map((h) => ({
@@ -149,7 +159,8 @@ function createVideo() {
 function setup(
   options: {
     hidden?: boolean;
-    failLoad?: boolean;
+    failLoad?: boolean | (() => boolean);
+    throwOnProcess?: () => boolean;
     throwOnRender?: () => boolean;
     hands?: () => readonly ScriptedHand[];
     activeEffect?: ActiveEffectId;
@@ -158,7 +169,7 @@ function setup(
   let time = 1000;
   let hidden = options.hidden ?? false;
   const frames = createFrames();
-  const t = createTracking({ failLoad: options.failLoad, hands: options.hands });
+  const t = createTracking({ failLoad: options.failLoad, throwOnProcess: options.throwOnProcess, hands: options.hands });
   const r = createRender({ throwOnRender: options.throwOnRender });
   const video = createVideo();
   const orchestrator = createPlaygroundOrchestrator({
@@ -360,6 +371,52 @@ describe("stop, errors and dispose", () => {
     expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "running", error: null });
     s.frame();
     expect(s.frames.pendingCount).toBe(1);
+  });
+
+  it("names the failed models and reloads them on retry (4.9)", async () => {
+    let fail = true;
+    const s = setup({ failLoad: () => fail });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ models: "error", failedModels: ["hand"], phase: "running" });
+    // Fallback_Controls stay usable while the models are missing.
+    expect(s.orchestrator.dispatchFallback("fireball.summon")).toBe(true);
+
+    fail = false;
+    expect(s.orchestrator.retryTracking()).toBe(true);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ models: "loading", failedModels: [] });
+    await flushPromises();
+    expect(s.orchestrator.getSnapshot().models).toBe("ready");
+    expect(s.orchestrator.retryTracking()).toBe(false);
+  });
+
+  it("stops only tracking when the tracking stage throws and keeps rendering and fallbacks (15.4)", async () => {
+    let fail = false;
+    const s = setup({ throwOnProcess: () => fail });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.frame();
+    fail = true;
+    s.frame(100); // hand model due
+    const snap = s.orchestrator.getSnapshot();
+    expect(snap).toMatchObject({ phase: "running", tracked: false, error: { kind: "tick-failed", component: "tracking" } });
+    expect(s.frames.pendingCount).toBe(1);
+
+    const inferences = s.tracking.processFrame.length;
+    const renders = s.render.renders.length;
+    s.frame();
+    s.frame();
+    expect(s.tracking.processFrame.length).toBe(inferences);
+    expect(s.render.renders.length).toBe(renders + 2);
+    expect(s.orchestrator.dispatchFallback("fireball.summon")).toBe(true);
+
+    fail = false;
+    expect(s.orchestrator.retryTracking()).toBe(true);
+    expect(s.orchestrator.getSnapshot().error).toBeNull();
+    await flushPromises();
+    s.frame();
+    expect(s.tracking.processFrame.length).toBeGreaterThan(inferences);
+    expect(s.orchestrator.getSnapshot().models).toBe("ready");
   });
 
   it("reports a model-load failure without stopping the loop", async () => {

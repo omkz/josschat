@@ -68,10 +68,15 @@ function mockGetUserMedia() {
   };
 }
 
-/** MOCK MediaPipe: creates resolve immediately with tasks that count `close()`. */
+/**
+ * MOCK MediaPipe: creates resolve immediately with tasks that count `close()`.
+ * While `failing.hand` is set, every hand task creation (GPU and CPU retry) rejects.
+ */
 function mockVision() {
   const tasks: { model: TrackingModel; closed: number }[] = [];
+  const failing: Record<TrackingModel, boolean> = { hand: false, face: false };
   const create = (model: TrackingModel) => {
+    if (failing[model]) return Promise.reject(new Error(`MOCK ${model} create failed`));
     const task = {
       model,
       closed: 0,
@@ -89,7 +94,7 @@ function mockVision() {
     createHandLandmarker: () => create("hand"),
     createFaceLandmarker: () => create("face"),
   };
-  return { vision, tasks };
+  return { vision, tasks, failing };
 }
 
 /** MOCK EventTarget (`document` / `window`) that counts live listeners. */
@@ -415,32 +420,141 @@ describe("playground session teardown (2.8, 15.1, 15.3)", () => {
   });
 });
 
+describe("error paths through the session (4.9, 15.4)", () => {
+  it("a hand model load failure names the model, keeps the Fallback_Controls operable and retries", async () => {
+    const s = setup();
+    s.session.connect();
+    s.mp.failing.hand = true;
+    s.session.startCamera();
+    s.gum.requests[0]!.resolve(mockStream().stream);
+    await flushPromises();
+
+    expect(s.camera.state).toBe("active");
+    expect(s.session.getSnapshot()).toMatchObject({ phase: "running", models: "error", failedModels: ["hand"] });
+    expect(s.rec.loops.at(-1)).toMatchObject({ models: "error", failedModels: ["hand"] });
+    expect(s.tracking.getLoadedModels()).toEqual([]);
+    // The loop keeps rendering and the Fallback_Controls drive the reducers without a model.
+    s.frame();
+    expect(s.render.counts.renders).toBe(1);
+    expect(s.session.dispatchFallback("fireball.summon")).toBe(true);
+    expect(s.session.dispatchFallback("shield.toggle")).toBe(true);
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "summoned", sequenceKind: "manual" });
+    expect(s.orchestrator.getEffects().shield.state).toBe("raised");
+
+    s.mp.failing.hand = false;
+    expect(s.session.retryTracking()).toBe(true);
+    await flushPromises();
+    expect(s.session.getSnapshot()).toMatchObject({ models: "ready", failedModels: [] });
+    expect(s.tracking.getLoadedModels()).toEqual(["hand"]);
+    // The manual sequence survived the retry.
+    expect(s.orchestrator.getEffects().fireball.state).toBe("summoned");
+  });
+
+  it("a render-stage error stops the loop; effect picker, camera stop and restart keep working", async () => {
+    const s = setup();
+    s.session.connect();
+    const media = await startActive(s);
+    s.frame();
+    const original = s.render.render;
+    s.render.render = () => {
+      throw new Error("MOCK render failure");
+    };
+
+    expect(() => s.frame()).not.toThrow();
+    expect(s.session.getSnapshot()).toMatchObject({
+      phase: "error",
+      tracked: false,
+      error: { kind: "tick-failed", component: "render" },
+    });
+    expect(s.rec.loops.at(-1)?.phase).toBe("error");
+    expect(s.pendingFrames()).toBe(0);
+    // A stray flush schedules nothing: the loop stays stopped.
+    s.frame();
+    expect(s.pendingFrames()).toBe(0);
+    // Every Fallback_Control depends on the render loop, so they are rejected rather than half-applied.
+    expect(s.session.dispatchFallback("fireball.summon")).toBe(false);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+
+    // Unrelated controls: the effect picker swaps visuals and models without restarting the loop.
+    expect(() => s.session.selectEffect("ghost")).not.toThrow();
+    await flushPromises();
+    expect(s.session.getSnapshot()).toMatchObject({ activeEffect: "ghost", phase: "error" });
+    expect([...s.render.visuals.keys()]).toEqual(["ghost"]);
+    expect(s.tracking.getLoadedModels()).toEqual(["face", "hand"]);
+    expect(s.pendingFrames()).toBe(0);
+
+    // Camera stop still releases the camera and clears the error.
+    s.session.stopCamera();
+    expect(s.camera.state).toBe("stopped");
+    expect(media.track.stopped).toBe(1);
+    expect(s.video.srcObject).toBeNull();
+    expect(s.session.getSnapshot()).toMatchObject({ phase: "idle", error: null });
+    expect(s.pendingFrames()).toBe(0);
+
+    // Restart after the fault is fixed runs the loop again.
+    s.render.render = original;
+    s.session.startCamera();
+    s.gum.requests.at(-1)!.resolve(mockStream().stream);
+    await flushPromises();
+    expect(s.session.getSnapshot()).toMatchObject({ phase: "running", error: null, models: "ready" });
+    const renders = s.render.counts.renders;
+    s.frame();
+    expect(s.render.counts.renders).toBe(renders + 1);
+    expect(s.pendingFrames()).toBe(1);
+    expect(s.teardownErrors).toEqual([]);
+  });
+});
+
 describe("camera stop and restart (15.5)", () => {
-  it("stop releases the camera and the frame but keeps task instances and GPU objects warm", async () => {
+  it("stop leaves no live track, animation frame or MediaPipe task instance and keeps GPU objects (15.3)", async () => {
     const s = setup();
     s.session.connect();
     const first = await startActive(s);
+    s.session.selectEffect("ghost");
+    await flushPromises();
     s.frame();
+    expect(s.mp.tasks.map((t) => t.model).sort()).toEqual(["face", "hand"]);
 
     s.session.stopCamera();
     expect(s.camera.state).toBe("stopped");
     expect(first.track.stopped).toBe(1);
     expect(first.track.listeners.size).toBe(0);
     expect(s.video.srcObject).toBeNull();
+    expect(s.camera.getStream()).toBeNull();
     expect(s.pendingFrames()).toBe(0);
     expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "idle", models: "idle", tracked: false });
     expectNeutral(s);
-    // Warm: nothing closed or disposed, no teardown step ran.
-    expect(s.mp.tasks.every((t) => t.closed === 0)).toBe(true);
-    expect(s.tracking.getLoadedModels()).toEqual(["hand"]);
-    expect(s.render.visuals.size).toBe(2);
+    // Every task instance closed exactly once, synchronously with the stop.
+    expect(s.mp.tasks.every((t) => t.closed === 1)).toBe(true);
+    expect(s.tracking.getLoadedModels()).toEqual([]);
+    // A stray frame flush after stop schedules nothing.
+    s.frame();
+    expect(s.pendingFrames()).toBe(0);
+    await flushPromises();
+    expect(s.mp.tasks).toHaveLength(2);
+    // GPU objects stay for the restart; no teardown step ran.
+    expect(s.render.visuals.size).toBe(1);
+    expect(s.render.counts.dispose).toBe(0);
     expect(s.log).toEqual([]);
     // The view keeps its listeners for the restart.
     expect(s.doc.counts().live).toBe(1);
     expect(s.motionQuery.counts().live).toBe(1);
   });
 
-  it("restart reaches active with a new stream, neutral effects and no model reload", async () => {
+  it("a camera lost through a track `ended` event releases the frame and every task instance (15.3)", async () => {
+    const s = setup();
+    s.session.connect();
+    const media = await startActive(s);
+    s.frame();
+    for (const listener of [...media.track.listeners]) (listener as () => void)();
+    expect(s.camera.state).toBe("lost");
+    expect(media.track.stopped).toBe(1);
+    expect(s.pendingFrames()).toBe(0);
+    expect(s.mp.tasks.every((t) => t.closed === 1)).toBe(true);
+    expect(s.tracking.getLoadedModels()).toEqual([]);
+  });
+
+  it("restart reaches active with a new stream, neutral effects and fresh task instances", async () => {
     const s = setup();
     s.session.connect();
     const first = await startActive(s);
@@ -452,7 +566,12 @@ describe("camera stop and restart (15.5)", () => {
     expect(s.video.srcObject).toBe(second.stream);
     expect(second.track.stopped).toBe(0);
     expect(first.track.stopped).toBe(1);
-    expect(s.mp.tasks.length).toBe(1);
+    // The stopped session's instance stays closed; the restart created a new one.
+    expect(s.mp.tasks.map((t) => [t.model, t.closed])).toEqual([
+      ["hand", 1],
+      ["hand", 0],
+    ]);
+    expect(s.tracking.getLoadedModels()).toEqual(["hand"]);
     expect(s.render.counts.dispose).toBe(0);
     expect(s.createdVisuals.length).toBe(2);
     expectNeutral(s);

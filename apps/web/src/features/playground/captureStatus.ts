@@ -10,6 +10,7 @@
 import type { CameraState } from "../../engines/camera/cameraController";
 import type { CameraStatusView } from "./cameraStatus";
 import { EFFECT_DEFINITIONS } from "./effects";
+import type { TrackingModel } from "../../engines/tracking/trackingEngine";
 import type { ActiveEffectId, LoopPhase, OrchestratorSnapshot } from "./orchestrator";
 
 export const EFFECT_LABELS: Readonly<Record<ActiveEffectId, string>> = Object.freeze({
@@ -22,20 +23,54 @@ const TRACKING_SUBJECT: Readonly<Record<ActiveEffectId, string>> = Object.freeze
   spell: "Hand",
 });
 
+const MODEL_NAMES: Readonly<Record<TrackingModel, string>> = Object.freeze({
+  face: "face",
+  hand: "hand",
+});
+
+/**
+ * Model-load error text naming the failed models (Requirement 4.9). Without
+ * names (unknown failure) it falls back to a generic sentence.
+ */
+export function describeModelLoadError(failedModels: readonly TrackingModel[] = []): string {
+  if (failedModels.length === 0) return "Tracking models could not be loaded. Gesture control is unavailable.";
+  const names = failedModels.map((m) => MODEL_NAMES[m]).join(" and ");
+  const noun = failedModels.length === 1 ? "model" : "models";
+  return `The ${names} tracking ${noun} could not be loaded. Gesture control is unavailable.`;
+}
+
+/** Shown and announced when the tracking stage threw (Requirement 15.4); rendering and the effect buttons keep working. */
+export const TRACKING_ERROR_MESSAGE =
+  "Tracking stopped after an unexpected error. Gesture control is unavailable; the effect buttons still work.";
+
+/** Polite announcement when a retry of tracking or of the model load starts. */
+export const TRACKING_RETRY_ANNOUNCEMENT = "Loading tracking models again.";
+
+/** True while a camera loop exists but tracking is unavailable and `retryTracking` applies. */
+export function canRetryTracking(
+  cameraState: CameraState,
+  snapshot: Pick<OrchestratorSnapshot, "phase" | "models" | "error">,
+): boolean {
+  if (cameraState !== "active") return false;
+  if (snapshot.phase !== "running" && snapshot.phase !== "paused") return false;
+  return snapshot.models === "error" || snapshot.error?.component === "tracking";
+}
+
 /** One-line tracking status for the Active_Effect, or null when no loop is running. */
 export function describeTracking(
-  snapshot: Pick<OrchestratorSnapshot, "phase" | "activeEffect" | "models" | "tracked">,
+  snapshot: Pick<OrchestratorSnapshot, "phase" | "activeEffect" | "models" | "tracked"> &
+    Partial<Pick<OrchestratorSnapshot, "failedModels" | "error">>,
 ): string | null {
   const subject = TRACKING_SUBJECT[snapshot.activeEffect];
   if (snapshot.phase === "idle" || snapshot.phase === "disposed") return null;
   if (snapshot.phase === "paused") return "Tracking paused.";
-  if (snapshot.phase === "error") return "Tracking stopped.";
+  if (snapshot.phase === "error" || snapshot.error?.component === "tracking") return "Tracking stopped.";
   switch (snapshot.models) {
     case "idle":
     case "loading":
       return "Loading tracking models.";
     case "error":
-      return "Tracking models could not be loaded. Gesture control is unavailable.";
+      return describeModelLoadError(snapshot.failedModels);
     case "ready":
       return snapshot.tracked ? `${subject} tracked.` : `No ${subject.toLowerCase()} detected.`;
   }

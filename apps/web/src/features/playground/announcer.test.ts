@@ -8,7 +8,12 @@ import {
   type AnnouncerStep,
 } from "./announcer";
 import { describeCameraStatus } from "./cameraStatus";
-import { LOOP_ERROR_MESSAGE, PAUSED_STATE_MESSAGE } from "./captureStatus";
+import {
+  LOOP_ERROR_MESSAGE,
+  PAUSED_STATE_MESSAGE,
+  TRACKING_ERROR_MESSAGE,
+  TRACKING_RETRY_ANNOUNCEMENT,
+} from "./captureStatus";
 
 const { TRACKING_SETTLE_MS: SETTLE, TRACKING_MIN_INTERVAL_MS: INTERVAL } = ANNOUNCER_TIMING;
 
@@ -99,6 +104,20 @@ describe("announcer wording and dedupe (14.8)", () => {
     d.set({ models: "error", activeEffect: "spell" });
     expect(d.polite).toEqual(["Tracking models could not be loaded. Gesture control is unavailable."]);
     expect(d.assertive).toEqual([]);
+  });
+
+  it("names the failed model, announces a retry, and announces a tracking failure assertively", () => {
+    const d = driver(running);
+    d.set({ models: "error", failedModels: ["hand"] });
+    d.set({ models: "loading", failedModels: [] });
+    d.set({ models: "error", failedModels: ["hand"] });
+    expect(d.polite).toEqual([
+      "The hand tracking model could not be loaded. Gesture control is unavailable.",
+      TRACKING_RETRY_ANNOUNCEMENT,
+      "The hand tracking model could not be loaded. Gesture control is unavailable.",
+    ]);
+    d.set({ models: "idle", trackingFailed: true });
+    expect(d.assertive).toEqual([TRACKING_ERROR_MESSAGE]);
   });
 
   it("announces loop and render errors assertively and clears the region when they end", () => {
