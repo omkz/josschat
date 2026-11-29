@@ -10,6 +10,16 @@ dist/
 .env.*
 !.env.example
 
+# Local SQLite databases (JOSSCHAT_DATABASE_FILE) and their WAL/journal files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 # Test output
 coverage/
 test-results/
