@@ -93,7 +93,8 @@ async function expectInvalidCredentials(response: Response): Promise<void> {
   expect(await response.json()).toEqual(INVALID_CREDENTIALS_BODY);
 }
 
-describe('auth integration (temporary database)', () => {
+// Real password hashing on every sign-in attempt exceeds the 5 s default under suite load.
+describe('auth integration (temporary database)', { timeout: 20_000 }, () => {
   let dir: string;
   let h: Harness;
 

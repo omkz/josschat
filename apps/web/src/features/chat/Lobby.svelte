@@ -473,14 +473,6 @@
     outline-offset: var(--focus-ring-offset);
   }
 
-  /* No motion in this view; keep any inherited transition off for Reduced_Motion. */
-  @media (prefers-reduced-motion: reduce) {
-    .lobby :global(*) {
-      transition: none !important;
-      animation: none !important;
-    }
-  }
-
   .visually-hidden {
     position: absolute;
     width: 1px;

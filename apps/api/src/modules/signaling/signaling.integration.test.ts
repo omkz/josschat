@@ -243,7 +243,8 @@ async function matchedPair(h: Harness, privacyMode = false) {
 const turnUsernames = (config: IceConfig) =>
   config.iceServers.filter((server) => server.urls.some((u) => u.startsWith('turn'))).map((s) => s.username);
 
-describe('signaling over a real server', () => {
+// Real sockets plus real password hashing (two scrypt runs per Tester) exceed the 5 s default under suite load.
+describe('signaling over a real server', { timeout: 20_000 }, () => {
   it('refuses a foreign Origin with 403 and a missing session with 401', async () => {
     const h = await startServer();
     const { cookie } = await h.tester('alice');
