@@ -32,11 +32,11 @@
  *
  *   Non-text (control boundaries, focus ring, indicators)
  *   --color-border   on --color-bg                  4.22:1
- *   --color-border   on --color-surface             3.93:1
+ *   --color-border   on --color-surface (incl. unchecked effect radio) 3.93:1
  *   --color-border   on --color-glow-peak           3.74:1
  *   --color-border   on #000 (preview frame)        4.50:1
  *   --color-accent   on --color-surface (selected)  6.82:1
- *   --color-accent   on --color-selected            5.72:1
+ *   --color-accent   on --color-selected (checked effect radio)  5.72:1
  *   --focus-ring-color (= --color-text) on any background above >= 12.85:1
  *
  * --color-selected is --color-accent at 12% over --color-surface.

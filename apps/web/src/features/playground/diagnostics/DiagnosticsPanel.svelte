@@ -57,7 +57,8 @@
       onclick={() => (open = !open)}
     >
       <span>Diagnostics</span>
-      <span class="toggle-hint">{open ? 'Hide' : 'Show'}</span>
+      <!-- Visual hint only: the name stays "Diagnostics" and aria-expanded carries the state. -->
+      <span class="toggle-hint" aria-hidden="true">{open ? 'Hide' : 'Show'}</span>
     </button>
   </h2>
   <div id="diagnostics-content" class="content" hidden={!open}>
