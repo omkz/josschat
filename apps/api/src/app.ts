@@ -8,13 +8,14 @@ import type { Auth } from './modules/auth/auth';
 import { mountAuthRoutes } from './modules/auth/routes';
 import { createSessionLookup } from './modules/auth/session';
 import { createSignInLimiter } from './modules/auth/signInLimiter';
+import { mountUsersRoutes } from './modules/users/routes';
 
 export interface AppDependencies {
   readonly config: ApiConfig;
   readonly logger: Logger;
   /** Better Auth instance from `createAuth`. Without it no auth routes are mounted. */
   readonly auth?: Auth;
-  /** Database for the users module. Used by modules that query it directly (none mounted yet). */
+  /** Database for the users module. Users routes are mounted only with both `auth` and `db`. */
   readonly db?: AppDatabase;
 }
 
@@ -26,7 +27,7 @@ export interface AppDependencies {
  * Modules mount their routes here as later tasks add them. There are no debug
  * or unauthenticated development routes (R16.3).
  */
-export function createApp({ config, logger, auth }: AppDependencies): Hono {
+export function createApp({ config, logger, auth, db }: AppDependencies): Hono {
   const app = new Hono();
 
   app.use('/api/*', originGuard(resolveAllowedOrigins(config)));
@@ -36,14 +37,7 @@ export function createApp({ config, logger, auth }: AppDependencies): Hono {
       signInLimiter: createSignInLimiter(),
       clientIp: createClientIpResolver(config.trustedProxies),
     });
-    const getSession = createSessionLookup(auth);
-    // The signed-in Tester's own account only. Partner data is never returned here.
-    app.get('/api/me', async (c) => {
-      c.header('Cache-Control', 'no-store');
-      const session = await getSession(c.req.raw.headers);
-      if (session === null) return c.json({ error: 'unauthorized' }, 401);
-      return c.json({ user: { id: session.userId, email: session.email } });
-    });
+    if (db !== undefined) mountUsersRoutes(app, { db, getSession: createSessionLookup(auth) });
   }
 
   app.notFound((c) => c.json({ error: 'not-found' }, 404));
