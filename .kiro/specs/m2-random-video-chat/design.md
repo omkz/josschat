@@ -117,8 +117,9 @@ export const serverMessage = z.discriminatedUnion('type', [
   z.object({ v: z.literal(1), type: z.literal('matched'), ...sig, role, iceConfig: iceConfigSchema }),
   z.object({ v: z.literal(1), type: z.literal('partner-reconnecting'), matchId: matchIdSchema }),
   z.object({ v: z.literal(1), type: z.literal('match-resumed'), ...sig, role, iceConfig: iceConfigSchema,
+            privacyMode: z.boolean(),                                       // join-time setting, kept after reload
             renegotiate: z.enum(['ice-restart', 'fresh']) }),               // to the returning Tester
-  z.object({ v: z.literal(1), type: z.literal('partner-resumed'), ...sig,
+  z.object({ v: z.literal(1), type: z.literal('partner-resumed'), ...sig, iceConfig: iceConfigSchema,
             renegotiate: z.enum(['ice-restart', 'fresh']) }),               // to the waiting partner
   z.object({ v: z.literal(1), type: z.literal('negotiation'), ...sig, reason: z.literal('ice-restart') }),
   z.object({ v: z.literal(1), type: z.literal('offer'), ...sig, sdp: sdpSchema }),
@@ -132,7 +133,7 @@ export const serverMessage = z.discriminatedUnion('type', [
 ]);
 ```
 
-`matchIdSchema`, `sdpSchema` and `iceCandidateSchema` are length-bounded strings/objects so a single message always fits `MAX_SIGNALING_MESSAGE_BYTES`.
+`matchIdSchema`, `sdpSchema` and `iceCandidateSchema` are length-bounded strings/objects so a single message always fits `MAX_SIGNALING_MESSAGE_BYTES`. The implementation uses strict objects (unknown keys rejected). `matchIdSchema` is 16 to 64 URL-safe characters; `sdpSchema` is ASCII (plus CR/LF) whose JSON-encoded form is at most 15,000 bytes; `iceConfigSchema` is `{ iceServers }` with at most 4 servers of at most 4 `stun:`/`turn:` URLs each. `errorCodeSchema` is one of `oversize`, `invalid-json`, `schema`, `unsupported-version`, `rate-limited`, `attestation-required`, `not-eligible`, `relay-unavailable`, `internal`. Both resumption messages carry a fresh ICE_Config so each peer applies new TURN credentials. `match-resumed.privacyMode` echoes the returning Tester's join-time Privacy_Mode, so a Peer_Connection rebuilt after a page reload keeps the relay-only policy.
 
 #### Negotiation_Generation (server-authoritative)
 
@@ -142,7 +143,7 @@ The API_Server owns the generation of each Match; clients never increment it. It
 
 1. A Tester's socket closes during a Match. The server keeps the Match for `RECONNECT_GRACE_MS` and sends `partner-reconnecting` to the partner, which keeps its Peer_Connection and shows the reconnecting Chat_State (R7.4).
 2. The Tester reconnects. `hello.state` is `resumable` with the Match_ID and role. The client replies `resume { matchId, peerAlive }`, where `peerAlive` is true when it still holds a Peer_Connection for that Match_ID (socket-only drop) and false after a page reload.
-3. The server validates that the Match is still in grace and the Tester belongs to it, increments the generation, issues a fresh ICE_Config, and sends `match-resumed` to the returning Tester and `partner-resumed` to the partner, both with `renegotiate = peerAlive ? 'ice-restart' : 'fresh'` (R7.5).
+3. The server validates that the Match is still in grace and the Tester belongs to it, increments the generation, issues a fresh ICE_Config to each Tester, and sends `match-resumed` to the returning Tester and `partner-resumed` to the partner, both with the ICE_Config and `renegotiate = peerAlive ? 'ice-restart' : 'fresh'` (R7.5).
 4. `ice-restart`: both keep their Peer_Connection, apply the fresh ICE_Config with `setConfiguration`, and the Offerer sends `createOffer({ iceRestart: true })` at the new generation. `fresh`: both close the old Peer_Connection (discarding its buffered candidates) and build a new one; the Offerer sends a normal offer at the new generation. In both cases only the Offerer offers (R8.5).
 5. A resume for a Match that already ended gets `match-ended` with reason `disconnect`; the client returns to idle.
 
