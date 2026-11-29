@@ -1,0 +1,418 @@
+/**
+ * Peer_Connection controller: owns one `RTCPeerConnection` for one Match (R7.9, R7.10,
+ * R8.5, R9.4, R9.6, R9.7, R10.4, R14.1, R14.5).
+ *
+ * Framework-independent (no Svelte). One `PeerSession` lives for one Match and survives
+ * generation changes that keep the connection (`negotiation`, or a resume with
+ * `renegotiate: 'ice-restart'`), which are applied with `restartIce`. A resume with
+ * `renegotiate: 'fresh'` is handled by the caller: it closes this session and creates a
+ * new one at the new generation.
+ *
+ * Roles are fixed for the Match: the Offerer creates every offer (initial and ICE
+ * restart), the Answerer only answers (R8.5).
+ *
+ * Every asynchronous step captures `{ matchId, gen }` before awaiting and drops its result
+ * when the session closed or the generation changed meanwhile (R14.5). Inbound SDP/ICE goes
+ * through the shared `SignalRouter`, which discards stale signals and buffers ICE until the
+ * remote description of the current generation is set (R8.4, R8.6, R8.9).
+ *
+ * Media tracks are owned by `mediaBoundary`: the session attaches the given tracks to its
+ * transceivers and exposes the senders for `replaceTrack`, but never stops tracks itself.
+ */
+import { ICE_RESTART_GRACE_MS, PROTOCOL_VERSION } from '@josschat/shared';
+import type { ClientMessage, IceCandidate, IceConfig, Role } from '@josschat/shared';
+import type { InboundSignal, SignalRouter, SignalTarget } from './signalRouter';
+
+/** The subset of `RTCPeerConnection` the session uses. The browser class satisfies it. */
+export interface PeerConnectionLike {
+  readonly iceConnectionState: RTCIceConnectionState;
+  readonly localDescription: { readonly sdp: string } | null;
+  onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null;
+  oniceconnectionstatechange: ((event: Event) => void) | null;
+  ontrack: ((event: RTCTrackEvent) => void) | null;
+  addTransceiver(trackOrKind: MediaStreamTrack | 'audio' | 'video', init: RTCRtpTransceiverInit): {
+    readonly sender: RTCRtpSender;
+  };
+  createOffer(options?: RTCOfferOptions): Promise<RTCSessionDescriptionInit>;
+  createAnswer(): Promise<RTCSessionDescriptionInit>;
+  setLocalDescription(description: RTCSessionDescriptionInit): Promise<void>;
+  setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void>;
+  addIceCandidate(candidate: RTCIceCandidateInit): Promise<void>;
+  setConfiguration(configuration: RTCConfiguration): void;
+  close(): void;
+}
+
+export type PeerConnectionConstructor = new (configuration: RTCConfiguration) => PeerConnectionLike;
+
+export interface PeerTimers {
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export type PeerFailureReason =
+  /** ICE did not reconnect within `ICE_RESTART_GRACE_MS` after a restart (R7.9). */
+  | 'ice-failed'
+  /** Same as `ice-failed` while Privacy_Mode is on: relay candidates could not connect (R9.6). */
+  | 'relay-failed'
+  /** An SDP or configuration step threw for the current generation. */
+  | 'negotiation-error';
+
+export type PeerSessionState =
+  | { readonly kind: 'connecting' }
+  | { readonly kind: 'connected' }
+  /** ICE disconnected or failed; a restart may be running. */
+  | { readonly kind: 'interrupted' }
+  /** Terminal for this session; the caller ends the Match. */
+  | { readonly kind: 'failed'; readonly reason: PeerFailureReason }
+  | { readonly kind: 'closed' };
+
+/** Generation update for a kept connection (`negotiation` or resume `ice-restart`). */
+export interface IceRestartUpdate {
+  readonly matchId: string;
+  readonly gen: number;
+  readonly iceConfig: IceConfig;
+  /**
+   * `ice-restart` for a server-accepted `negotiation` (starts `ICE_RESTART_GRACE_MS`);
+   * `resume` for `match-resumed` / `partner-resumed` with `renegotiate: 'ice-restart'`
+   * (the Connect_Timeout of the chat machine applies instead).
+   */
+  readonly reason: 'ice-restart' | 'resume';
+}
+
+export interface PeerSessionOptions {
+  readonly matchId: string;
+  readonly gen: number;
+  readonly role: Role;
+  readonly iceConfig: IceConfig;
+  /** Join-time Privacy_Mode from the match/resume messages; relay-only when true (R9.4). */
+  readonly privacyMode: boolean;
+  /** Outgoing_Video_Track, or null while the Composite_Canvas is unavailable. */
+  readonly videoTrack: MediaStreamTrack | null;
+  /** Microphone_Track, or null when access is denied or unavailable (R10.4). */
+  readonly micTrack: MediaStreamTrack | null;
+  /** Shared stale-signal filter. The session sets it to its own target. */
+  readonly router: SignalRouter;
+  /** Sends a client message over the Signaling_Socket. */
+  readonly send: (message: ClientMessage) => void;
+  readonly onRemoteTrack?: (track: MediaStreamTrack, streams: readonly MediaStream[]) => void;
+  readonly onStateChange?: (state: PeerSessionState) => void;
+  /** Defaults to the global `RTCPeerConnection`. */
+  readonly RTCPeerConnection?: PeerConnectionConstructor;
+  /** Defaults to the global timer functions. */
+  readonly timers?: PeerTimers;
+}
+
+export interface PeerSession {
+  readonly matchId: string;
+  readonly role: Role;
+  readonly privacyMode: boolean;
+  /** Current Negotiation_Generation. */
+  readonly gen: number;
+  readonly state: PeerSessionState;
+  /** Sender of the reserved Audio_Transceiver, for `replaceTrack` by mediaBoundary. */
+  readonly audioSender: RTCRtpSender;
+  /** Sender of the outgoing video, for `replaceTrack` by mediaBoundary. */
+  readonly videoSender: RTCRtpSender;
+  /** Offerer: sends the initial offer of the current generation. Answerer: no-op. */
+  start(): Promise<void>;
+  /** Routes an inbound SDP/ICE message; stale messages are discarded. Never rejects. */
+  handleSignal(message: InboundSignal): Promise<void>;
+  /** Applies a new generation and fresh ICE_Config to the kept connection. */
+  restartIce(update: IceRestartUpdate): Promise<void>;
+  /** Releases handlers, timers and the connection. Idempotent. */
+  close(): void;
+}
+
+/** RTCConfiguration from an issued ICE_Config. Privacy_Mode forces relay-only (R9.4, R9.7). */
+export function buildRtcConfiguration(iceConfig: IceConfig, privacyMode: boolean): RTCConfiguration {
+  return {
+    iceServers: iceConfig.iceServers.map((server) => {
+      const entry: RTCIceServer = { urls: [...server.urls] };
+      if (server.username !== undefined) entry.username = server.username;
+      if (server.credential !== undefined) entry.credential = server.credential;
+      return entry;
+    }),
+    iceTransportPolicy: privacyMode ? 'relay' : 'all',
+  };
+}
+
+const defaultTimers: PeerTimers = {
+  setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
+  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
+};
+
+function toCandidateInit(candidate: IceCandidate): RTCIceCandidateInit {
+  return {
+    candidate: candidate.candidate,
+    sdpMid: candidate.sdpMid ?? null,
+    sdpMLineIndex: candidate.sdpMLineIndex ?? null,
+    usernameFragment: candidate.usernameFragment ?? null,
+  };
+}
+
+function toWireCandidate(candidate: RTCIceCandidate): IceCandidate {
+  return {
+    candidate: candidate.candidate,
+    sdpMid: candidate.sdpMid,
+    sdpMLineIndex: candidate.sdpMLineIndex,
+    usernameFragment: candidate.usernameFragment,
+  };
+}
+
+export function createPeerSession(options: PeerSessionOptions): PeerSession {
+  const { matchId, role, privacyMode, router, send } = options;
+  const timers = options.timers ?? defaultTimers;
+  // Assigning the global class (not a cast) type-checks that it satisfies PeerConnectionLike.
+  const Ctor: PeerConnectionConstructor | undefined =
+    options.RTCPeerConnection ?? (typeof RTCPeerConnection === 'undefined' ? undefined : RTCPeerConnection);
+  if (Ctor === undefined) throw new Error('WebRTC is not supported in this browser');
+
+  let scope: SignalTarget = { matchId, gen: options.gen };
+  let closed = false;
+  let state: PeerSessionState = { kind: 'connecting' };
+  /** Generation at which `peer-connected` was last sent. */
+  let connectedGen: number | null = null;
+  /** Generation at which this Offerer last sent `restart-ice`. */
+  let restartRequestedGen: number | null = null;
+  let graceTimer: unknown = null;
+
+  const pc = new Ctor(buildRtcConfiguration(options.iceConfig, privacyMode));
+
+  // Initial negotiation carries both m-lines: the reserved Audio_Transceiver (with the
+  // Microphone_Track when granted) and the outgoing video (R10.4). Later track changes
+  // use replaceTrack on these senders and never renegotiate.
+  const audioSender = pc.addTransceiver(options.micTrack ?? 'audio', { direction: 'sendrecv' }).sender;
+  const videoSender = pc.addTransceiver(options.videoTrack ?? 'video', { direction: 'sendrecv' }).sender;
+
+  router.setCurrent(scope);
+
+  const isCurrent = (token: SignalTarget): boolean =>
+    !closed && scope.matchId === token.matchId && scope.gen === token.gen;
+
+  const routerOnScope = (): boolean => {
+    const current = router.getCurrent();
+    return current !== null && current.matchId === scope.matchId && current.gen === scope.gen;
+  };
+
+  const isTerminal = (): boolean => state.kind === 'failed' || state.kind === 'closed';
+
+  function setState(next: PeerSessionState): void {
+    if (closed || isTerminal()) return;
+    if (next.kind === state.kind) return;
+    state = next;
+    options.onStateChange?.(next);
+  }
+
+  function fail(reason: PeerFailureReason): void {
+    clearGrace();
+    setState({ kind: 'failed', reason });
+  }
+
+  function clearGrace(): void {
+    if (graceTimer !== null) {
+      timers.clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+  }
+
+  function startGrace(): void {
+    clearGrace();
+    const token = scope;
+    graceTimer = timers.setTimeout(() => {
+      graceTimer = null;
+      if (!isCurrent(token) || isTerminal()) return;
+      if (connectedGen === token.gen && isIceConnected()) return;
+      const reason: PeerFailureReason = privacyMode ? 'relay-failed' : 'ice-failed';
+      // Only the Offerer reports; the server ends the Match for both (R7.8, R7.9).
+      if (role === 'offerer') {
+        send({ v: PROTOCOL_VERSION, type: 'connect-failed', matchId: token.matchId, gen: token.gen, reason });
+      }
+      fail(reason);
+    }, ICE_RESTART_GRACE_MS);
+  }
+
+  function isIceConnected(): boolean {
+    return pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed';
+  }
+
+  /** Sends `peer-connected` once per generation while ICE is connected. */
+  function reportIfConnected(): void {
+    if (closed || isTerminal() || !isIceConnected()) return;
+    clearGrace();
+    if (connectedGen !== scope.gen) {
+      connectedGen = scope.gen;
+      send({ v: PROTOCOL_VERSION, type: 'peer-connected', matchId: scope.matchId, gen: scope.gen });
+    }
+    setState({ kind: 'connected' });
+  }
+
+  function onIceStateChange(): void {
+    if (closed || isTerminal()) return;
+    const ice = pc.iceConnectionState;
+    if (ice === 'connected' || ice === 'completed') {
+      reportIfConnected();
+      return;
+    }
+    if (ice === 'disconnected') {
+      setState({ kind: 'interrupted' });
+      return;
+    }
+    if (ice !== 'failed') return;
+    setState({ kind: 'interrupted' });
+    // One restart request per generation, and none while a restart is still within its
+    // grace period; the server also caps generations (R7.9).
+    if (role !== 'offerer' || restartRequestedGen === scope.gen || graceTimer !== null) return;
+    restartRequestedGen = scope.gen;
+    send({ v: PROTOCOL_VERSION, type: 'restart-ice', matchId: scope.matchId, gen: scope.gen });
+    // Ends the Match if the server never accepts the restart or ICE does not recover.
+    startGrace();
+  }
+
+  pc.onicecandidate = (event) => {
+    if (closed || event.candidate === null || event.candidate.candidate === '') return;
+    send({
+      v: PROTOCOL_VERSION,
+      type: 'ice',
+      matchId: scope.matchId,
+      gen: scope.gen,
+      candidate: toWireCandidate(event.candidate),
+    });
+  };
+  pc.oniceconnectionstatechange = () => onIceStateChange();
+  pc.ontrack = (event) => {
+    if (closed) return;
+    options.onRemoteTrack?.(event.track, event.streams);
+  };
+
+  function applyCandidate(message: Extract<InboundSignal, { type: 'ice' }>, token: SignalTarget): void {
+    if (!isCurrent(token)) return;
+    // The browser queues addIceCandidate calls in call order, so arrival order is kept.
+    pc.addIceCandidate(toCandidateInit(message.candidate)).catch(() => {
+      // Malformed or obsolete candidate: dropped. Candidate content is never logged (R15.2).
+    });
+  }
+
+  /** Marks the remote description of `token` as set and flushes buffered ICE in order. */
+  function remoteDescriptionApplied(token: SignalTarget): void {
+    if (!isCurrent(token) || !routerOnScope()) return;
+    router.markRemoteDescriptionSet(token);
+    for (const candidate of router.drain()) applyCandidate(candidate, token);
+    reportIfConnected();
+  }
+
+  async function sendOffer(iceRestart: boolean): Promise<void> {
+    if (role !== 'offerer' || closed || isTerminal()) return;
+    const token = scope;
+    try {
+      const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : {});
+      if (!isCurrent(token)) return;
+      await pc.setLocalDescription(offer);
+      if (!isCurrent(token)) return;
+      const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
+      send({ v: PROTOCOL_VERSION, type: 'offer', matchId: token.matchId, gen: token.gen, sdp });
+    } catch {
+      if (isCurrent(token)) fail('negotiation-error');
+    }
+  }
+
+  async function onOffer(sdp: string, token: SignalTarget): Promise<void> {
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      if (!isCurrent(token)) return;
+      remoteDescriptionApplied(token);
+      const answer = await pc.createAnswer();
+      if (!isCurrent(token)) return;
+      await pc.setLocalDescription(answer);
+      if (!isCurrent(token)) return;
+      const localSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
+      send({ v: PROTOCOL_VERSION, type: 'answer', matchId: token.matchId, gen: token.gen, sdp: localSdp });
+    } catch {
+      if (isCurrent(token)) fail('negotiation-error');
+    }
+  }
+
+  async function onAnswer(sdp: string, token: SignalTarget): Promise<void> {
+    try {
+      await pc.setRemoteDescription({ type: 'answer', sdp });
+      if (!isCurrent(token)) return;
+      remoteDescriptionApplied(token);
+    } catch {
+      if (isCurrent(token)) fail('negotiation-error');
+    }
+  }
+
+  return {
+    matchId,
+    role,
+    privacyMode,
+    get gen() {
+      return scope.gen;
+    },
+    get state() {
+      return state;
+    },
+    audioSender,
+    videoSender,
+
+    start() {
+      return sendOffer(false);
+    },
+
+    async handleSignal(message) {
+      if (closed || isTerminal() || !routerOnScope()) return;
+      const token = scope;
+      const result = router.accept(message);
+      if (result.action !== 'apply') return;
+      switch (message.type) {
+        case 'ice':
+          applyCandidate(message, token);
+          return;
+        case 'offer':
+          // Fixed roles: only the Answerer applies offers (R8.5).
+          if (role === 'answerer') await onOffer(message.sdp, token);
+          return;
+        case 'answer':
+          if (role === 'offerer') await onAnswer(message.sdp, token);
+          return;
+      }
+    },
+
+    async restartIce(update) {
+      if (closed || isTerminal()) return;
+      if (update.matchId !== scope.matchId || update.gen <= scope.gen) return;
+      scope = { matchId: scope.matchId, gen: update.gen };
+      router.setCurrent(scope);
+      try {
+        // Fresh TURN credentials; the policy stays relay-only in Privacy_Mode (R9.6).
+        pc.setConfiguration(buildRtcConfiguration(update.iceConfig, privacyMode));
+      } catch {
+        fail('negotiation-error');
+        return;
+      }
+      if (update.reason === 'ice-restart') startGrace();
+      else clearGrace();
+      // The server restarts its connect deadline on every generation change; a connection
+      // that stayed up is reported again at the new generation.
+      reportIfConnected();
+      await sendOffer(true);
+    },
+
+    close() {
+      if (closed) return;
+      const wasOnScope = routerOnScope();
+      clearGrace();
+      state = { kind: 'closed' };
+      closed = true;
+      pc.onicecandidate = null;
+      pc.oniceconnectionstatechange = null;
+      pc.ontrack = null;
+      try {
+        pc.close();
+      } catch {
+        // Already closed by the browser; nothing left to release.
+      }
+      // Forget the Match_ID and buffered ICE unless a newer session already took over (R7.10).
+      if (wasOnScope) router.setCurrent(null);
+    },
+  };
+}
