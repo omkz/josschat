@@ -75,6 +75,29 @@ describe("buildDiagnosticsExport", () => {
     expect(parsed.qualityTierHistory).toEqual([]);
   });
 
+  it("serializes to JSON matching the documented shape at every level", () => {
+    const parsed = JSON.parse(serializeDiagnosticsExport(buildDiagnosticsExport(MEASURED, HISTORY, CONTEXT)));
+    expect(parsed.schemaVersion).toBe(1);
+    expect(typeof parsed.exportedAt).toBe("string");
+    expect(new Date(parsed.exportedAt).toISOString()).toBe(parsed.exportedAt);
+    expect(parsed.measurements).toHaveLength(1);
+    const m = parsed.measurements[0];
+    expect(sortedKeys(m)).toEqual(
+      [
+        "t", "captureState", "renderFps", "cameraFps", "droppedFrames", "hand", "face",
+        "cameraResolution", "cameraSettings", "qualityTier", "qualityMode",
+      ].sort(),
+    );
+    const modelKeys = ["required", "trackingHz", "inferenceMeanMs", "inferenceMaxMs", "delegate"].sort();
+    expect(sortedKeys(m.hand)).toEqual(modelKeys);
+    expect(sortedKeys(m.face)).toEqual(modelKeys);
+    expect(sortedKeys(m.cameraResolution)).toEqual(["height", "width"]);
+    expect(sortedKeys(m.cameraSettings)).toEqual(["frameRate", "height", "width"]);
+    // Oldest first, each entry exactly { t, tier, mode }.
+    expect(parsed.qualityTierHistory.map((e: { t: number }) => e.t)).toEqual([0, 4000]);
+    for (const entry of parsed.qualityTierHistory) expect(sortedKeys(entry)).toEqual(["mode", "t", "tier"]);
+  });
+
   it("exports non-finite numbers as null", () => {
     const [m] = buildDiagnosticsExport({ ...MEASURED, renderFps: Number.NaN }, [], CONTEXT).measurements;
     expect(m?.renderFps).toBeNull();

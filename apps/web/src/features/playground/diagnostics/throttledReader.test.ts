@@ -64,4 +64,29 @@ describe("createThrottledReader", () => {
     expect(maxPerSecond(publishedAt)).toBeLessThanOrEqual(DIAGNOSTICS.PUBLISH_MAX_HZ);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("never publishes faster than the cap when timers fire early", () => {
+    expect(DIAGNOSTICS.PUBLISH_MAX_HZ).toBeLessThanOrEqual(4);
+    const publishedAt: number[] = [];
+    const reader = createThrottledReader({
+      read: () => Date.now(),
+      publish: (t) => publishedAt.push(t),
+      maxHz: DIAGNOSTICS.PUBLISH_MAX_HZ,
+      now: () => Date.now(),
+      // Test double: a timer that fires 100 ms before the requested delay.
+      timers: {
+        setTimeout: (cb, ms) => setTimeout(cb, Math.max(0, ms - 100)),
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      },
+    });
+    reader.start();
+    vi.advanceTimersByTime(5000);
+    reader.stop();
+    const minGap = 1000 / DIAGNOSTICS.PUBLISH_MAX_HZ;
+    for (let i = 1; i < publishedAt.length; i++) {
+      expect(publishedAt[i]! - publishedAt[i - 1]!).toBeGreaterThanOrEqual(minGap);
+    }
+    expect(maxPerSecond(publishedAt)).toBeLessThanOrEqual(DIAGNOSTICS.PUBLISH_MAX_HZ);
+    expect(publishedAt.length).toBeGreaterThan(1);
+  });
 });

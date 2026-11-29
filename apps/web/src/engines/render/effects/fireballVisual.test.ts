@@ -1,4 +1,4 @@
-import { OrthographicCamera, Scene } from "three";
+import { OrthographicCamera, Scene, type ShaderMaterial } from "three";
 import { describe, expect, it } from "vitest";
 import { FIREBALL, type FireballContext } from "../../effects/fireball";
 import { QUALITY_TIERS } from "../../quality/qualityController";
@@ -318,5 +318,42 @@ describe("createFireballVisual", () => {
     expect(next.scene.children).toHaveLength(3);
     visual.update(input(fb({ state: "summoned", sequenceKind: "manual" }), 16, [], "spell", true), 16, next);
     expect(visual.snapshot().phase).toBe("summoned");
+  });
+
+  it("slows shader time, swirl and ember drift under Reduced_Motion (14.6)", () => {
+    // Same seed and inputs; only the Reduced_Motion flag differs.
+    const run = (reducedMotion: boolean) => {
+      const visual = createFireballVisual(0x5eed);
+      const ctx = makeContext();
+      visual.init(ctx);
+      const summoned = fb({ state: "summoned", sequenceKind: "manual", enteredAt: 0 });
+      for (let t = 16; t <= 800; t += 16) visual.update(input(summoned, t, [], "spell", reducedMotion), 16, ctx);
+      const objects = visual.objects();
+      if (!objects) throw new Error("not initialized");
+      const uniforms = (objects.core.material as ShaderMaterial).uniforms;
+      const position = objects.embers.geometry.getAttribute("position");
+      const alpha = objects.embers.geometry.getAttribute("aAlpha");
+      const { x: cx, y: cy } = objects.core.position;
+      let drift = 0;
+      let alive = 0;
+      for (let i = 0; i < position.count; i++) {
+        if (alpha.getX(i) <= 0) continue;
+        drift += Math.hypot(position.getX(i) - cx, position.getY(i) - cy);
+        alive += 1;
+      }
+      return {
+        time: uniforms["uTime"]?.value as number,
+        swirl: uniforms["uSwirl"]?.value as number,
+        meanDrift: alive > 0 ? drift / alive : 0,
+        alive,
+      };
+    };
+    const full = run(false);
+    const reduced = run(true);
+    expect(reduced.time).toBeCloseTo(full.time * FIREBALL_VISUAL.REDUCED_MOTION_TIME_SCALE, 6);
+    expect(reduced.swirl).toBeCloseTo(full.swirl * FIREBALL_VISUAL.REDUCED_MOTION_TIME_SCALE, 6);
+    expect(full.alive).toBeGreaterThan(0);
+    expect(reduced.alive).toBeGreaterThan(0);
+    expect(reduced.meanDrift).toBeLessThan(full.meanDrift);
   });
 });
