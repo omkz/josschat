@@ -6,11 +6,14 @@ import { createClientIpResolver } from './middleware/clientIp';
 import { originGuard, resolveAllowedOrigins } from './middleware/origin';
 import type { Auth } from './modules/auth/auth';
 import { mountAuthRoutes } from './modules/auth/routes';
+import { mountModerationRoutes } from './modules/moderation/routes';
+import type { ModerationService } from './modules/moderation/service';
 import { createSessionLookup } from './modules/auth/session';
 import { createSignInLimiter } from './modules/auth/signInLimiter';
 import type { SignalingConnectionHandler } from './modules/signaling/connection';
 import { mountSignalingRoutes, type SignalingUpgrade } from './modules/signaling/routes';
 import { mountUsersRoutes } from './modules/users/routes';
+import { isAccountEnabled } from './modules/users/service';
 
 /** Runtime WebSocket support for `/ws`. The route is mounted only with both `auth` and `signaling`. */
 export interface SignalingDependencies {
@@ -26,6 +29,8 @@ export interface AppDependencies {
   /** Database for the users module. Users routes are mounted only with both `auth` and `db`. */
   readonly db?: AppDatabase;
   readonly signaling?: SignalingDependencies;
+  /** Report/block service. `/api/report` and `/api/block` are mounted only with `auth`, `db` and this. */
+  readonly moderation?: ModerationService;
 }
 
 /**
@@ -36,7 +41,7 @@ export interface AppDependencies {
  * Modules mount their routes here as later tasks add them. There are no debug
  * or unauthenticated development routes (R16.3).
  */
-export function createApp({ config, logger, auth, db, signaling }: AppDependencies): Hono {
+export function createApp({ config, logger, auth, db, signaling, moderation }: AppDependencies): Hono {
   const app = new Hono();
   const allowedOrigins = resolveAllowedOrigins(config);
 
@@ -48,7 +53,16 @@ export function createApp({ config, logger, auth, db, signaling }: AppDependenci
       clientIp: createClientIpResolver(config.trustedProxies),
     });
     const getSession = createSessionLookup(auth);
-    if (db !== undefined) mountUsersRoutes(app, { db, getSession });
+    if (db !== undefined) {
+      mountUsersRoutes(app, { db, getSession });
+      if (moderation !== undefined) {
+        mountModerationRoutes(app, {
+          service: moderation,
+          getSession,
+          isAccountEnabled: (userId, now) => isAccountEnabled(db, userId, now),
+        });
+      }
+    }
     if (signaling !== undefined) {
       mountSignalingRoutes(app, { allowedOrigins, getSession, logger, ...signaling });
     }

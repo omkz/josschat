@@ -1,9 +1,10 @@
 /**
- * Operator_Script entry point (R3.3, R3.4, R3.5, R3.14):
+ * Operator_Script entry point (R3.3, R3.4, R3.5, R3.14, R12.8):
  *
  *   pnpm --filter @josschat/api testers <command> [arguments]
  *
- * Commands and their output live in `src/modules/auth/operatorCli.ts`. This
+ * Commands (tester accounts, sessions, `list-reports [--limit <n>]`,
+ * `remove-block <emailA> <emailB>`) and their output live in `src/modules/auth/operatorCli.ts`. This
  * file owns the process concerns: it validates the command before reading any
  * configuration, loads the same configuration as the API server, refuses to
  * run while migrations are pending, and reads the password from a hidden
@@ -128,7 +129,7 @@ async function main(argv: readonly string[]): Promise<number> {
     // Better Auth warnings go to stderr as fixed `auth.library-log` events.
     const logger = createLogger({ sink: (_level, line) => process.stderr.write(`${line}\n`) });
     const auth = createAuth({ db: database.db, config, logger });
-    return await runOperatorCommand(argv, { testers: createTesterAccounts(auth) }, io);
+    return await runOperatorCommand(argv, { testers: createTesterAccounts(auth), db: database.db }, io);
   } catch (error) {
     io.err(`Error: unexpected failure (${error instanceof Error ? error.name : 'unknown'}).`);
     return EXIT_FAILURE;

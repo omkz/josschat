@@ -171,7 +171,7 @@ describe('tester accounts (temporary database)', () => {
       };
       return { io, out, err, all: () => [...out, ...err].join('\n') };
     }
-    const run = (argv: string[], io: OperatorIo) => runOperatorCommand(argv, { testers }, io);
+    const run = (argv: string[], io: OperatorIo) => runOperatorCommand(argv, { testers, db: handle.db }, io);
 
     it.each([[[]], [['unknown', EMAIL]], [['create']], [['disable', EMAIL, 'extra']], [['__proto__', EMAIL]]])(
       'prints usage and exits 2 for %j',

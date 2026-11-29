@@ -1,8 +1,8 @@
 /**
  * Composition root shared by the Node entry point and the in-process
  * integration tests, so both run the same wiring: Matchmaker (with the
- * Block predicate), connection registry, signaling dispatcher, socket
- * lifecycle and the Hono app.
+ * DB-backed Block predicate), connection registry, signaling dispatcher,
+ * socket lifecycle, moderation service and the Hono app.
  *
  * Runtime-specific pieces stay outside: the caller opens the database, builds
  * Better Auth and the Ice_Credential_Provider, creates the WebSocket adapter
@@ -17,6 +17,8 @@ import type { Logger } from './infrastructure/logger';
 import type { Auth } from './modules/auth/auth';
 import { createSessionLookup } from './modules/auth/session';
 import { Matchmaker } from './modules/matchmaking/matchmaker';
+import { isPairBlocked } from './modules/moderation/repository';
+import { createModerationService, type ModerationService } from './modules/moderation/service';
 import { createSignalingConnectionHandler } from './modules/signaling/connection';
 import { createSignalingDispatcher, type SignalingDispatcher } from './modules/signaling/dispatcher';
 import { createSignalingLifecycle } from './modules/signaling/lifecycle';
@@ -47,6 +49,7 @@ export interface ServerRuntime {
   readonly matchmaker: Matchmaker;
   readonly registry: ConnectionRegistry;
   readonly dispatcher: SignalingDispatcher;
+  readonly moderation: ModerationService;
   /** Starts the Matchmaker tick. Call once the server listens. */
   start(): void;
   /** Stops the Matchmaker tick (shutdown). Per-socket timers stop when their sockets close. */
@@ -59,8 +62,8 @@ export function createServerRuntime(options: ServerRuntimeOptions): ServerRuntim
   const matchmaker = new Matchmaker({
     clock: () => Date.now(),
     random: Math.random,
-    // Blocks are added with the moderation module.
-    isBlocked: () => false,
+    // Synchronous DB lookup, so a stored Block always takes precedence in pairing (R6.3).
+    isBlocked: (key) => isPairBlocked(db, key),
   });
   const registry = createConnectionRegistry({
     // Error messages may carry message data, so only the ids are logged.
@@ -87,11 +90,13 @@ export function createServerRuntime(options: ServerRuntimeOptions): ServerRuntim
     ...(timing.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: timing.heartbeatIntervalMs }),
     ...(timing.sessionRecheckMs === undefined ? {} : { sessionRecheckMs: timing.sessionRecheckMs }),
   });
+  const moderation = createModerationService({ db, matchmaker, execute: dispatcher.execute });
   const app = createApp({
     config,
     logger,
     auth,
     db,
+    moderation,
     signaling: {
       upgradeWebSocket,
       handler: createSignalingConnectionHandler({
@@ -113,6 +118,7 @@ export function createServerRuntime(options: ServerRuntimeOptions): ServerRuntim
     matchmaker,
     registry,
     dispatcher,
+    moderation,
     start: () => dispatcher.start(),
     stop: () => dispatcher.stop(),
   };
