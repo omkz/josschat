@@ -1033,3 +1033,125 @@ describe("diagnostics collection (12.1, 12.2, 12.4, 6.11, 6.14)", () => {
     expect(s.orchestrator.diagnostics.getSnapshot().captureState).toBe("error");
   });
 });
+describe("device-struggling notice (13.6)", () => {
+  it("mirrors the Quality_Controller flag on transitions only and keeps a dismissal until the condition recurs", () => {
+    const s = setup();
+    const published: { deviceStruggling: boolean; strugglingNotice: boolean }[] = [];
+    s.orchestrator.subscribe((snap) => published.push({ deviceStruggling: snap.deviceStruggling, strugglingNotice: snap.strugglingNotice }));
+    s.orchestrator.start(s.video.element);
+    const slowUntilStruggling = () => {
+      for (let i = 0; i < 400 && !s.orchestrator.getSnapshot().deviceStruggling; i++) s.frame(100);
+    };
+    // 10 FPS until every stage is exhausted and a full slow window passes at the lowest tier.
+    slowUntilStruggling();
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "low", deviceStruggling: true, strugglingNotice: true });
+    // Exactly one false -> true transition was published, and further slow frames publish nothing.
+    const flips = published.filter((p, i) => p.deviceStruggling !== (published[i - 1]?.deviceStruggling ?? false));
+    expect(flips).toEqual([{ deviceStruggling: true, strugglingNotice: true }]);
+    const before = published.length;
+    for (let i = 0; i < 20; i++) s.frame(100);
+    expect(published.length).toBe(before);
+
+    s.orchestrator.dismissStrugglingNotice();
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ deviceStruggling: true, strugglingNotice: false });
+    for (let i = 0; i < 20; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot().strugglingNotice).toBe(false);
+
+    // Condition ends (fast frames for less than the recover window), then recurs.
+    for (let i = 0; i < 120; i++) s.frame(16);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "low", deviceStruggling: false, strugglingNotice: false });
+    slowUntilStruggling();
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ deviceStruggling: true, strugglingNotice: true });
+
+    // Stop clears it.
+    s.orchestrator.stop();
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ deviceStruggling: false, strugglingNotice: false });
+  });
+});
+describe("manual quality selection (13.5, 13.7)", () => {
+  it("holds the selected tier against slow frames, resumes on Automatic and records both in the history", async () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    const pauses = s.tracking.pause;
+    const loads = s.tracking.cancelPendingLoads;
+
+    s.orchestrator.setQualitySelection("reducedResolution");
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "running", models: "ready", qualityTier: "reducedResolution", qualityMode: "manual" });
+    for (let i = 0; i < 200; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "reducedResolution", qualityMode: "manual", deviceStruggling: false });
+
+    s.orchestrator.setQualitySelection("auto");
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "reducedResolution", qualityMode: "auto" });
+    for (let i = 0; i < 200; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot().qualityTier).toBe("low");
+
+    // The camera loop and tracking were never interrupted.
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "running", models: "ready" });
+    expect(s.tracking.pause).toBe(pauses);
+    expect(s.tracking.cancelPendingLoads).toBe(loads);
+
+    const history = s.orchestrator.diagnostics.getQualityTierHistory().map(({ tier, mode }) => ({ tier, mode }));
+    expect(history.slice(0, 3)).toEqual([
+      { tier: "high", mode: "auto" },
+      { tier: "reducedResolution", mode: "manual" },
+      { tier: "reducedResolution", mode: "auto" },
+    ]);
+    expect(s.orchestrator.diagnostics.getSnapshot()).toMatchObject({ qualityTier: "low", qualityMode: "auto" });
+  });
+});
+describe("struggling notice and manual tiers (13.6, 13.7; task 34.4)", () => {
+  it("flags struggling only at the lowest tier while automatic degradation runs", () => {
+    const s = setup();
+    const published: { tier: string; struggling: boolean; notice: boolean }[] = [];
+    s.orchestrator.subscribe((snap) =>
+      published.push({ tier: snap.qualityTier, struggling: snap.deviceStruggling, notice: snap.strugglingNotice }),
+    );
+    s.orchestrator.start(s.video.element);
+    for (let i = 0; i < 400 && !s.orchestrator.getSnapshot().deviceStruggling; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "low", deviceStruggling: true });
+    // Every intermediate tier was passed through without the flag.
+    const tiersSeen = new Set(published.map((p) => p.tier));
+    expect([...tiersSeen]).toEqual(["high", "reducedCadence", "reducedResolution", "reducedEffects", "low"]);
+    for (const p of published) if (p.struggling || p.notice) expect(p.tier).toBe("low");
+  });
+
+  it("a manual Low holds against fast frames, still shows the notice when slow, and a higher manual tier clears it", async () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+
+    s.orchestrator.setQualitySelection("low");
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "low", qualityMode: "manual", deviceStruggling: false });
+    // 60 FPS for 30 s would recover several stages in automatic mode.
+    for (let i = 0; i < 1800; i++) s.frame(16);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "low", qualityMode: "manual", deviceStruggling: false });
+
+    for (let i = 0; i < 400 && !s.orchestrator.getSnapshot().deviceStruggling; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({
+      qualityTier: "low",
+      qualityMode: "manual",
+      deviceStruggling: true,
+      strugglingNotice: true,
+    });
+
+    // A higher manual tier ends the condition at once and never brings it back.
+    s.orchestrator.setQualitySelection("high");
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "high", deviceStruggling: false, strugglingNotice: false });
+    for (let i = 0; i < 200; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "high", qualityMode: "manual", deviceStruggling: false });
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "running", models: "ready" });
+  });
+
+  it("keeps the manual selection across camera stop and start", async () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.orchestrator.setQualitySelection("reducedEffects");
+    s.orchestrator.stop();
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    for (let i = 0; i < 200; i++) s.frame(100);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "reducedEffects", qualityMode: "manual" });
+  });
+});

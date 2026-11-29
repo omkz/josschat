@@ -105,6 +105,25 @@
  * (active, paused, stopped, error), the delegate of each loaded model after a
  * model change and every Quality_Tier change. `diagnostics` is read-only and
  * is never published through `subscribe`.
+ *
+ * Manual quality selection (Requirements 13.5, 13.7). `setQualitySelection`
+ * puts the Quality_Controller into its manual-override mode on the chosen
+ * tier, or returns it to automatic mode. It goes through the same
+ * `applyQualityTier` path as an automatic change: Render_Scale and effect
+ * quality are updated, the change is recorded in the diagnostics tier/mode
+ * history, and the camera, tracking models, gesture state and reducer
+ * contexts are left untouched. The selection survives camera stop and
+ * restart; it is reset only with a new orchestrator.
+ *
+ * Struggling notice in manual mode (Requirement 13.6). The notice follows the
+ * controller's `struggling` flag in both modes: it shows only while the
+ * lowest tier is active and FPS stays below the degrade threshold for a full
+ * degrade window. A manual hold of `low` on a device that still cannot keep
+ * up therefore shows it, because its text ("quality is already at the lowest
+ * setting") is still true. A manual hold of any higher tier never shows it:
+ * the user chose that tier, and the controller is not allowed to lower it.
+ * Every selection restarts the windows, so the notice clears on a selection
+ * and needs a fresh full window to return.
  */
 import { createFireballContext, reduceFireball, type FireballAction, type FireballContext } from "../../engines/effects/fireball";
 import { createGhostContext, reduceGhost, type GhostContext } from "../../engines/effects/ghost";
@@ -120,8 +139,12 @@ import {
 import {
   createQualityState,
   getQualityTier,
+  QUALITY_TIERS,
   resetQualityWindows,
+  setQualityAuto,
+  setQualityManual,
   stepQuality,
+  type QualityMode,
   type QualityState,
   type QualityTierName,
 } from "../../engines/quality/qualityController";
@@ -212,6 +235,25 @@ export interface OrchestratorSnapshot {
   readonly tracked: boolean;
   readonly qualityTier: QualityTierName;
   /**
+   * `"manual"` while the user holds a tier through `setQualitySelection`
+   * (Requirement 13.7); `"auto"` otherwise. Replaced only on a selection.
+   */
+  readonly qualityMode: QualityMode;
+  /**
+   * Mirrors the Quality_Controller's `struggling` flag: the lowest
+   * Quality_Tier is active and FPS stayed below the degrade threshold for a
+   * full degrade window (Requirement 13.6). Replaced only on a flag
+   * transition, never per frame. Cleared with the quality windows (start,
+   * stop, resume).
+   */
+  readonly deviceStruggling: boolean;
+  /**
+   * True while `deviceStruggling` holds and the user has not dismissed the
+   * notice for the current episode. `dismissStrugglingNotice` clears it until
+   * the condition ends and recurs.
+   */
+  readonly strugglingNotice: boolean;
+  /**
    * True in the Paused_State: a hidden tab can freeze captured frames, so the
    * Composite_Canvas content must be treated as possibly frozen (Requirement 6.16).
    */
@@ -228,6 +270,14 @@ export interface OrchestratorSnapshot {
    * (`describeFallbackControls`).
    */
   readonly fallback: readonly FallbackValidity[];
+}
+
+/** A held Quality_Tier, or automatic mode. */
+export type QualitySelection = QualityTierName | "auto";
+
+/** The current selection as the quality selector shows it. */
+export function qualitySelectionOf(snapshot: Pick<OrchestratorSnapshot, "qualityTier" | "qualityMode">): QualitySelection {
+  return snapshot.qualityMode === "manual" ? snapshot.qualityTier : "auto";
 }
 
 export type OrchestratorListener = (snapshot: OrchestratorSnapshot) => void;
@@ -301,6 +351,21 @@ export interface PlaygroundOrchestrator {
   /** Forwarded from the single `visibilitychange` listener (Requirement 6.6). */
   setPageHidden(hidden: boolean): void;
   dismissPausedNotice(): void;
+  /**
+   * Hides the device-struggling notice for the current episode (Requirement
+   * 13.6). It shows again only after `deviceStruggling` turns false and then
+   * true again. No-op while the notice is not shown.
+   */
+  dismissStrugglingNotice(): void;
+  /**
+   * Manual quality override (Requirement 13.7): a tier name holds that tier
+   * and stops automatic changes; `"auto"` resumes them from the held tier.
+   * Applies at once through the normal tier path without touching the
+   * camera, gestures or effects (Requirement 13.5). Works in every phase
+   * except `disposed`. Unknown values and repeats of the current selection
+   * are ignored.
+   */
+  setQualitySelection(selection: QualitySelection): void;
   /**
    * Makes `effect` the single Active_Effect (module comment "Effect
    * selection"). No-op for the current Effect and after dispose. Works with
@@ -470,6 +535,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   let effects: EffectContexts = createEffectContexts();
   let quality: QualityState = createQualityState();
   let appliedTier: QualityTierName | null = null;
+  // Dismissal of the struggling notice for the current episode; reset when the condition ends.
+  let strugglingDismissed = false;
   let fpsWindowStart: number | null = null;
   let fpsFrames = 0;
   // Set when the tracking stage threw; cleared by `retryTracking`, `stop` and `start`.
@@ -494,6 +561,9 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     failedModels: NO_MODELS,
     tracked: false,
     qualityTier: getQualityTier(quality).name,
+    qualityMode: quality.mode,
+    deviceStruggling: false,
+    strugglingNotice: false,
     compositeMayBeFrozen: false,
     pausedNotice: false,
     error: null,
@@ -557,11 +627,24 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   function applyQualityTier(now: number): void {
     const tier = getQualityTier(quality);
     diagnostics.recordQuality(tier.name, quality.mode, now);
+    publishStruggling();
     if (tier.name === appliedTier) return;
     render.setRenderScale(tier.renderScale);
     render.setQualityTier(tier.name);
     appliedTier = tier.name;
-    publish({ qualityTier: tier.name });
+    // Mode with the tier, so a manual selection publishes one consistent snapshot.
+    publish({ qualityTier: tier.name, qualityMode: quality.mode });
+  }
+
+  /**
+   * Mirrors `quality.struggling` into the snapshot (Requirement 13.6). Silent
+   * unless the flag or the dismissal changed; a dismissal lasts until the
+   * condition ends.
+   */
+  function publishStruggling(): void {
+    const struggling = quality.struggling;
+    if (!struggling) strugglingDismissed = false;
+    publish({ deviceStruggling: struggling, strugglingNotice: struggling && !strugglingDismissed });
   }
 
   /** Scheduler delta clock and cadence, FPS window and Quality_Controller windows (Requirement 6.11). */
@@ -571,6 +654,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     fpsFrames = 0;
     quality = resetQualityWindows(quality);
     diagnostics.resetWindows();
+    // The windows restart, so the struggling condition ends until a fresh full window.
+    publishStruggling();
   }
 
   /** Delegate of each loaded model; `null` for a model without a task instance. */
@@ -907,6 +992,31 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
 
     dismissPausedNotice() {
       publish({ pausedNotice: false });
+    },
+
+    dismissStrugglingNotice() {
+      if (!snapshot.strugglingNotice) return;
+      strugglingDismissed = true;
+      publish({ strugglingNotice: false });
+    },
+
+    setQualitySelection(selection) {
+      if (snapshot.phase === "disposed") return;
+      const now = effectNow();
+      if (selection === "auto") {
+        if (quality.mode === "auto") return;
+        quality = setQualityAuto(quality);
+      } else {
+        const index = QUALITY_TIERS.findIndex((tier) => tier.name === selection);
+        if (index < 0) return;
+        if (quality.mode === "manual" && quality.tierIndex === index) return;
+        quality = setQualityManual(quality, index, now);
+      }
+      // Same path as an automatic change: Render_Scale, effect quality,
+      // diagnostics history and the struggling flag (cleared with the windows).
+      applyQualityTier(now);
+      // Covers a mode change that keeps the tier (silent otherwise).
+      publish({ qualityMode: quality.mode });
     },
 
     setActiveEffect(next) {

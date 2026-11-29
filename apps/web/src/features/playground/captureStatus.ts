@@ -81,6 +81,13 @@ export const PAUSED_STATE_MESSAGE =
   "Rendering and tracking are paused while this tab is hidden. The camera stays on.";
 /** Shown once the page is visible again after the Paused_State (Requirement 6.7). */
 export const RESUMED_NOTICE = "Rendering and tracking were paused while the tab was hidden.";
+/**
+ * Shown and announced while the lowest Quality_Tier is active and FPS stays
+ * below the degrade threshold (Requirement 13.6). States the fact only; no
+ * lower setting exists to offer.
+ */
+export const STRUGGLING_NOTICE =
+  "This device is struggling to keep up. Quality is already at the lowest setting, so the preview may run slowly.";
 export const LOOP_ERROR_MESSAGE =
   "Rendering and tracking stopped after an unexpected error. Stop the camera and start it again to retry.";
 

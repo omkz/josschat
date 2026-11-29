@@ -9,6 +9,7 @@ import {
   evaluateFallbackValidity,
   FALLBACK_CONTROLS,
   FALLBACK_REASONS,
+  fallbackGateReason,
   fallbackRecheckAt,
   type FallbackAvailabilityInput,
 } from "./fallbackAvailability";
@@ -187,5 +188,35 @@ describe("fallbackRecheckAt", () => {
     expect(fallbackRecheckAt("ghost", toggled, 1000 + GHOST.TOGGLE_COOLDOWN_MS)).toBeNull();
     expect(fallbackRecheckAt("spell", toggled, 1100)).toBeNull();
     expect(fallbackRecheckAt("ghost", createEffectContexts(), 1100)).toBeNull();
+  });
+});
+
+describe("render availability gate (6.8; task 34.4)", () => {
+  const validity = () => evaluateFallbackValidity("spell", createEffectContexts(), 1000);
+
+  it("disables every control while rendering recovers or has failed, each with its own reason", () => {
+    for (const [render, reason] of [
+      ["recovering", FALLBACK_REASONS.renderRecovering],
+      ["failed", FALLBACK_REASONS.renderFailed],
+    ] as const) {
+      expect(fallbackGateReason("active", "running", render)).toBe(reason);
+      expect(fallbackGateReason("active", "paused", render)).toBe(reason);
+      const views = describeFallbackControls(validity(), "active", "running", render);
+      expect(views.length).toBe(FALLBACK_CONTROLS.spell.length);
+      for (const view of views) expect(view).toMatchObject({ enabled: false, reason });
+    }
+  });
+
+  it("defaults to ok, so the reducer validity applies when rendering works", () => {
+    expect(fallbackGateReason("active", "running")).toBeNull();
+    expect(fallbackGateReason("active", "running", "ok")).toBeNull();
+    expect(describeFallbackControls(validity(), "active", "running", "ok")).toEqual(
+      describeFallbackControls(validity(), "active", "running"),
+    );
+  });
+
+  it("keeps the camera and loop-error reasons ahead of the render reasons", () => {
+    expect(fallbackGateReason("stopped", "idle", "failed")).toBe(FALLBACK_REASONS.cameraNotActive);
+    expect(fallbackGateReason("active", "error", "recovering")).toBe(FALLBACK_REASONS.loopError);
   });
 });

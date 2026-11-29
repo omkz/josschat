@@ -42,6 +42,20 @@
  * no camera, task instance or GPU object. When the page comes back from the
  * cache (`pageshow` with `persisted`), the owner builds a fresh session,
  * which starts idle.
+ *
+ * Render recovery (Requirement 6.8). The session mirrors the Render_Engine's
+ * state changes into the view: `context-lost` publishes
+ * `onRenderRecovering(true)`; the restore back to `ready` clears it and any
+ * `context-lost` render error (a late restore after the timeout also
+ * recovers); a restore timeout publishes the `context-lost` render error.
+ * The camera, the frame loop, tracking and effect state are not touched: the
+ * loop keeps ticking and `Render_Engine.render` is a no-op until the context
+ * is back. `retryRender` re-initializes the Render_Engine without restarting
+ * the camera. A canvas whose context stayed lost cannot produce a working
+ * context again, so the view must supply a fresh canvas element first; `init`
+ * releases the old renderer, GPU objects, Effect visual GPU objects and canvas
+ * listeners before building on the new canvas, and re-initializes the
+ * registered Effect visuals.
  */
 import type { CameraController, CameraError, CameraState } from "../../engines/camera/cameraController";
 import {
@@ -49,13 +63,13 @@ import {
   type DiagnosticsSnapshot,
   type QualityTierHistoryEntry,
 } from "../../engines/diagnostics/diagnosticsCollector";
-import type { RenderEngine } from "../../engines/render/renderEngine";
+import type { RenderEngine, RenderEngineState } from "../../engines/render/renderEngine";
 import { RenderEngineError, type RenderErrorReason } from "../../engines/render/webgl";
 import type { TrackingEngine } from "../../engines/tracking/trackingEngine";
 import type { EffectVisualSwitcher } from "./effectVisuals";
 import type { ActiveEffectId } from "./effects";
 import type { FallbackControlId } from "./fallbackAvailability";
-import type { OrchestratorSnapshot, PlaygroundOrchestrator } from "./orchestrator";
+import type { OrchestratorSnapshot, PlaygroundOrchestrator, QualitySelection } from "./orchestrator";
 import type { ReducedMotionSource } from "./reducedMotion";
 
 export interface PlaygroundSessionEngines {
@@ -63,7 +77,7 @@ export interface PlaygroundSessionEngines {
     // Optional: only read for the Diagnostics camera settings.
     Partial<Pick<CameraController, "getStream">>;
   readonly tracking: Pick<TrackingEngine, "dispose">;
-  readonly render: Pick<RenderEngine, "error" | "init" | "onStateChange" | "dispose">;
+  readonly render: Pick<RenderEngine, "state" | "error" | "canvas" | "init" | "onStateChange" | "dispose">;
   readonly visuals: Pick<EffectVisualSwitcher, "activate" | "dispose">;
   readonly orchestrator: Pick<
     PlaygroundOrchestrator,
@@ -74,6 +88,8 @@ export interface PlaygroundSessionEngines {
     | "setPageHidden"
     | "setActiveEffect"
     | "dismissPausedNotice"
+    | "dismissStrugglingNotice"
+    | "setQualitySelection"
     | "dispatchFallback"
     | "retryTracking"
     | "dispose"
@@ -86,6 +102,12 @@ export interface PlaygroundSessionView {
   onCamera(state: CameraState, error: CameraError | null): void;
   onLoop(snapshot: OrchestratorSnapshot): void;
   onRenderError(reason: RenderErrorReason | null): void;
+  /**
+   * True while the Render_Engine waits for a lost WebGL context to be
+   * restored (Requirement 6.8). Called only when the value changes, plus once
+   * on `connect`.
+   */
+  onRenderRecovering(recovering: boolean): void;
 }
 
 /** The part of `document` the session uses for the single `visibilitychange` listener. */
@@ -137,7 +159,18 @@ export interface PlaygroundSession {
   dispatchFallback(id: FallbackControlId): boolean;
   /** Retry control after a model-load error or a tracking failure (Requirements 4.9, 15.4); returns whether a retry started. */
   retryTracking(): boolean;
+  /**
+   * Retry control after a failed WebGL context restore (Requirement 6.8; see
+   * "Render recovery" above). Accepted only while the Render_Engine is in
+   * `error` with reason `context-lost` and `getCanvas()` returns a canvas
+   * other than the lost one. Returns whether rendering works again.
+   */
+  retryRender(): boolean;
   dismissPausedNotice(): void;
+  /** Hides the device-struggling notice until the condition ends and recurs (Requirement 13.6). */
+  dismissStrugglingNotice(): void;
+  /** Manual Quality_Tier override or `"auto"` (Requirement 13.7); camera and gestures continue (13.5). */
+  selectQuality(selection: QualitySelection): void;
   attachVideo(video: HTMLVideoElement | null): void;
   getSnapshot(): OrchestratorSnapshot;
   /** Diagnostics snapshot for the throttled panel reader; `null` when unavailable or disposed. */
@@ -159,6 +192,40 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
 
   const onVisibilityChange = (): void => orchestrator.setPageHidden(doc.hidden);
 
+  // Render recovery (module comment): last published recovering flag, and
+  // whether the current render problem started with a context loss.
+  let renderRecovering = false;
+  let renderContextLost = false;
+
+  function publishRenderRecovering(next: boolean): void {
+    if (next === renderRecovering) return;
+    renderRecovering = next;
+    view.onRenderRecovering(next);
+  }
+
+  function onRenderState(state: RenderEngineState, error: RenderEngineError | null): void {
+    if (state === "context-lost") {
+      renderContextLost = true;
+      publishRenderRecovering(true);
+      return;
+    }
+    publishRenderRecovering(false);
+    if (state === "error") {
+      if (error?.reason === "context-lost") renderContextLost = true;
+      view.onRenderError(error?.reason ?? "renderer-init-failed");
+    } else if (state === "ready" && renderContextLost) {
+      // Restore (possibly after the timeout) or a successful `retryRender`.
+      renderContextLost = false;
+      view.onRenderError(null);
+    }
+  }
+
+  /** Once per camera start, never per frame (Requirement 12.1 camera resolution). */
+  function startLoop(video: HTMLVideoElement): void {
+    orchestrator.start(video);
+    orchestrator.setCameraSettings?.(readCameraSettings(camera.getStream?.()));
+  }
+
   /** Starts the loop when the camera becomes active; any other camera state stops it. */
   function syncLoop(state: CameraState): void {
     if (state !== "active") {
@@ -176,9 +243,7 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
       view.onRenderError(caught instanceof RenderEngineError ? caught.reason : "renderer-init-failed");
       return;
     }
-    orchestrator.start(video);
-    // Once per camera start, never per frame (Requirement 12.1 camera resolution).
-    orchestrator.setCameraSettings?.(readCameraSettings(camera.getStream?.()));
+    startLoop(video);
   }
 
   function runStep(step: TeardownStep, action: () => void): void {
@@ -194,11 +259,7 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
       if (connected || disposed) return;
       connected = true;
       unsubscribers.push(orchestrator.subscribe(view.onLoop));
-      unsubscribers.push(
-        render.onStateChange((state, error) => {
-          if (state === "error") view.onRenderError(error?.reason ?? "renderer-init-failed");
-        }),
-      );
+      unsubscribers.push(render.onStateChange(onRenderState));
       unsubscribers.push(
         camera.subscribe((next) => {
           view.onCamera(next, camera.error);
@@ -214,6 +275,9 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
       view.onCamera(camera.state, camera.error);
       view.onLoop(orchestrator.getSnapshot());
       view.onRenderError(render.error?.reason ?? null);
+      renderRecovering = render.state === "context-lost";
+      renderContextLost = renderRecovering || render.error?.reason === "context-lost";
+      view.onRenderRecovering(renderRecovering);
       camera.attachVideo(getVideo());
       // After the initial publish, since a visual failure reports a render error.
       visuals.activate(orchestrator.getSnapshot().activeEffect);
@@ -244,9 +308,38 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
       return orchestrator.retryTracking();
     },
 
+    retryRender() {
+      if (disposed || !connected) return false;
+      if (render.state !== "error" || render.error?.reason !== "context-lost") return false;
+      const video = getVideo();
+      const canvas = getCanvas();
+      if (!video || !canvas || canvas === render.canvas) return false;
+      try {
+        // Releases the lost renderer, GPU objects and canvas listeners first.
+        render.init(canvas, video);
+      } catch {
+        // The state listener has already published the new render error.
+        return false;
+      }
+      // The loop normally kept running through the loss. It is idle only when
+      // the camera became active while the renderer could not initialize.
+      if (camera.state === "active" && orchestrator.getSnapshot().phase === "idle") startLoop(video);
+      return true;
+    },
+
     dismissPausedNotice() {
       if (disposed) return;
       orchestrator.dismissPausedNotice();
+    },
+
+    dismissStrugglingNotice() {
+      if (disposed) return;
+      orchestrator.dismissStrugglingNotice();
+    },
+
+    selectQuality(selection) {
+      if (disposed) return;
+      orchestrator.setQualitySelection(selection);
     },
 
     attachVideo(video) {

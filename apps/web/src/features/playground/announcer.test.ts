@@ -3,6 +3,8 @@ import {
   ANNOUNCER_TIMING,
   createAnnouncer,
   describeRenderError,
+  RENDER_RECOVERING_MESSAGE,
+  RENDER_RETRY_LABEL,
   RESUMED_ANNOUNCEMENT,
   type AnnouncerInput,
   type AnnouncerStep,
@@ -11,6 +13,7 @@ import { describeCameraStatus } from "./cameraStatus";
 import {
   LOOP_ERROR_MESSAGE,
   PAUSED_STATE_MESSAGE,
+  STRUGGLING_NOTICE,
   TRACKING_ERROR_MESSAGE,
   TRACKING_RETRY_ANNOUNCEMENT,
 } from "./captureStatus";
@@ -201,5 +204,62 @@ describe("announcer tracking debounce (14.8)", () => {
     d.advance(INTERVAL * 2);
     expect(d.polite).toEqual([]);
     expect(d.recheck).toBeNull();
+  });
+});
+
+describe("announcer: device-struggling notice (13.6; task 34.4)", () => {
+  it("announces once politely when the condition starts and clears the region when it ends", () => {
+    const d = driver(running);
+    d.set({ deviceStruggling: true });
+    d.set({ deviceStruggling: true, activeEffect: "spell" });
+    expect(d.polite).toEqual([STRUGGLING_NOTICE]);
+    expect(d.assertive).toEqual([]);
+    d.set({ deviceStruggling: false });
+    expect(d.polite).toEqual([STRUGGLING_NOTICE, ""]);
+    // A later episode is announced again.
+    d.set({ deviceStruggling: true });
+    expect(d.polite).toEqual([STRUGGLING_NOTICE, "", STRUGGLING_NOTICE]);
+  });
+
+  it("records the initial value without announcing it", () => {
+    const d = driver({ ...running, deviceStruggling: true });
+    d.set({ deviceStruggling: true, activeEffect: "spell" });
+    expect(d.polite).toEqual([]);
+  });
+
+  it("does not clear the region when another announcement replaced the notice", () => {
+    const d = driver(running);
+    d.set({ deviceStruggling: true });
+    d.set({ models: "error" });
+    d.set({ deviceStruggling: false });
+    expect(d.polite).toEqual([STRUGGLING_NOTICE, "Tracking models could not be loaded. Gesture control is unavailable."]);
+  });
+
+  it("is not announced while the camera is not active", () => {
+    const d = driver();
+    d.set({ deviceStruggling: true });
+    expect(d.polite).toEqual([]);
+  });
+});
+
+describe("announcer: render recovery (6.8; task 34.4)", () => {
+  it("announces recovery assertively and clears it on restore", () => {
+    const d = driver(running);
+    d.set({ renderRecovering: true });
+    expect(d.assertive).toEqual([RENDER_RECOVERING_MESSAGE]);
+    d.set({ renderRecovering: false });
+    expect(d.assertive).toEqual([RENDER_RECOVERING_MESSAGE, ""]);
+    expect(d.polite).toEqual([]);
+  });
+
+  it("replaces the recovery status with the context-lost error, which names the retry control", () => {
+    const d = driver(running);
+    d.set({ renderRecovering: true });
+    d.set({ renderRecovering: false, renderError: "context-lost" });
+    expect(d.assertive).toEqual([RENDER_RECOVERING_MESSAGE, describeRenderError("context-lost")]);
+    expect(describeRenderError("context-lost")).toContain(RENDER_RETRY_LABEL);
+    // A successful retry or late restore clears it.
+    d.set({ renderError: null });
+    expect(d.assertive.at(-1)).toBe("");
   });
 });

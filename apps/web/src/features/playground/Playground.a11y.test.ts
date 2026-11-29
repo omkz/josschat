@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Playground accessibility in the mounted view (task 26.4, Requirements 7.6,
- * 14.7, 14.8).
+ * 14.7, 14.8), plus the controls added in tasks 34.1-34.3 (task 34.4,
+ * Requirements 6.8, 13.6, 13.7).
  *
  * The real Playground component runs with its real engines. jsdom has no
  * camera, no WebGL and no `matchMedia`, so three browser APIs are replaced by
@@ -21,6 +22,8 @@ import componentSource from "./Playground.svelte?raw";
 import Playground from "./Playground.svelte";
 import { describeCameraStatus } from "./cameraStatus";
 import { EFFECT_DEFINITIONS, EFFECT_IDS } from "./effects";
+import { QUALITY_SELECTION_HINT, QUALITY_SELECTION_LABEL } from "./diagnostics/qualitySelection";
+import { RENDER_RETRY_LABEL } from "./announcer";
 
 /** Text of a node for an accessible name, skipping aria-hidden subtrees. */
 function nameText(node: Node): string {
@@ -229,5 +232,78 @@ describe("Playground live regions (14.8)", () => {
     button("Cancel camera request").click();
     await settle();
     expect(polite()).toBe(describeCameraStatus("stopped", null).announcement);
+  });
+});
+
+describe("Playground quality selector, struggling notice and render recovery (6.8, 13.6, 13.7; task 34.4)", () => {
+  const selector = (): HTMLSelectElement => {
+    const select = target.querySelector<HTMLSelectElement>("#diagnostics-content select");
+    if (!select) throw new Error("no quality selector");
+    return select;
+  };
+  const choose = async (value: string): Promise<void> => {
+    selector().value = value;
+    selector().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+  };
+  /** Polls with real timers for up to 2 s; the panel reader publishes at most every 250 ms. */
+  const waitFor = async (condition: () => boolean): Promise<void> => {
+    for (let i = 0; i < 40 && !condition(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      flushSync();
+    }
+    expect(condition()).toBe(true);
+  };
+  const qualityRow = (): string =>
+    squash(target.querySelector('[data-testid="diagnostics-values"] [data-key="qualityTier"] dd')?.textContent ?? "");
+
+  it("names the quality selector by its visible label and describes it by the hint", () => {
+    button("Diagnostics").click();
+    flushSync();
+    expect(accessibleName(selector())).toBe(QUALITY_SELECTION_LABEL);
+    expect(describedBy(selector())).toBe(QUALITY_SELECTION_HINT);
+  });
+
+  it("applies a manual tier and Automatic through the real orchestrator without a camera request", async () => {
+    button("Diagnostics").click();
+    flushSync();
+    expect(selector().value).toBe("auto");
+    await choose("low");
+    expect(selector().value).toBe("low");
+    // The Diagnostics_Panel row follows through its throttled reader (at most 4 Hz).
+    await waitFor(() => qualityRow() === "Low (manual override)");
+    await choose("auto");
+    expect(selector().value).toBe("auto");
+    // Automatic keeps the current tier until measurements change it.
+    await waitFor(() => qualityRow() === "Low (automatic)");
+    expect(mediaRequests).toBe(0);
+  });
+
+  it("shows no struggling notice, recovery status or render retry control in the initial state", () => {
+    expect(target.querySelector('[data-testid="struggling-notice"]')).toBeNull();
+    expect(target.querySelector('[data-testid="render-recovering"]')).toBeNull();
+    expect(target.querySelector('[data-testid="render-error"]')).toBeNull();
+    expect([...target.querySelectorAll("button")].some((b) => accessibleName(b) === RENDER_RETRY_LABEL)).toBe(false);
+  });
+
+  it("names the struggling-notice dismiss button and describes it by the notice text", () => {
+    // The notice needs an active camera at the lowest tier, which jsdom cannot
+    // produce, so this checks the template (as for the paused notice).
+    expect(componentSource).toMatch(
+      /<p id="struggling-notice-text">\{STRUGGLING_NOTICE\}<\/p>\s*<button type="button" aria-describedby="struggling-notice-text"[^>]*>\s*Dismiss notice\s*<\/button>/,
+    );
+  });
+
+  it("shows the render retry control only for a context-lost error, labelled by RENDER_RETRY_LABEL", () => {
+    // jsdom has no WebGL context to lose; the session paths are covered in
+    // playgroundSession.test.ts. This checks the template wiring.
+    expect(componentSource).toMatch(/const showRenderRetry = \$derived\(renderError === 'context-lost'\);/);
+    expect(componentSource).toMatch(
+      /\{#if showRenderRetry\}\s*<button type="button" onclick=\{retryRender\}>\{RENDER_RETRY_LABEL\}<\/button>/,
+    );
+    // The recovering status yields to the error, so the two never show together.
+    expect(componentSource).toMatch(
+      /\{#if renderErrorMessage !== null\}\s*<p class="alert" data-testid="render-error">[\s\S]*?\{:else if renderRecovering\}\s*<p class="alert" data-testid="render-recovering">\{RENDER_RECOVERING_MESSAGE\}<\/p>/,
+    );
   });
 });

@@ -24,7 +24,10 @@
  * In the loop `error` phase (render-stage failure) the controls are disabled,
  * because every Fallback_Control depends on the failed loop: it renders the
  * result and drives the Fireball flight and cooldown timers, so an action
- * would change invisible state that cannot finish (Requirement 15.4).
+ * would change invisible state that cannot finish (Requirement 15.4). For the
+ * same reason the controls are disabled while the WebGL context is lost and
+ * after a render error (`RenderAvailability`, Requirement 6.8): the loop may
+ * still run, but the result would not be drawn.
  */
 import type { CameraState } from "../../engines/camera/cameraController";
 import { reduceFireball, type FireballAction, type FireballState } from "../../engines/effects/fireball";
@@ -117,6 +120,8 @@ export const FALLBACK_REASONS = Object.freeze({
   cameraNotActive: "Start the camera to use these controls.",
   loopNotRunning: "Effects are not running, so these controls are unavailable.",
   loopError: "Effects stopped after an error. Stop the camera and start it again to use these controls.",
+  renderRecovering: "Rendering is recovering. These controls return when the preview is back.",
+  renderFailed: "The preview is not rendering, so these controls are unavailable.",
   ghostCooldown: "Wait a moment before toggling again.",
   ghostAlreadyNeutral: "Ghost is already neutral.",
   fireballExists: "A fireball is already summoned.",
@@ -226,21 +231,38 @@ export interface FallbackControlView {
   readonly reason: string | null;
 }
 
+/**
+ * Whether the Composite_Canvas is being drawn (Requirement 6.8):
+ * - `ok`: no render problem;
+ * - `recovering`: the WebGL context is lost and a restore is pending;
+ * - `failed`: a render error is shown (restore failed, init failed or no WebGL).
+ * Every Fallback_Control's result is only visible through rendering, so the
+ * gate disables them while rendering is not `ok`.
+ */
+export type RenderAvailability = "ok" | "recovering" | "failed";
+
 /** Reason that disables every control at once, or null when the reducer validity applies. */
-export function fallbackGateReason(cameraState: CameraState, phase: LoopPhase): string | null {
+export function fallbackGateReason(
+  cameraState: CameraState,
+  phase: LoopPhase,
+  render: RenderAvailability = "ok",
+): string | null {
   if (cameraState !== "active") return FALLBACK_REASONS.cameraNotActive;
   if (phase === "error") return FALLBACK_REASONS.loopError;
+  if (render === "recovering") return FALLBACK_REASONS.renderRecovering;
+  if (render === "failed") return FALLBACK_REASONS.renderFailed;
   if (phase !== "running" && phase !== "paused") return FALLBACK_REASONS.loopNotRunning;
   return null;
 }
 
-/** Applies the camera and loop gate to the reducer validity (Requirements 11.3, 11.4). */
+/** Applies the camera, loop and render gate to the reducer validity (Requirements 6.8, 11.3, 11.4). */
 export function describeFallbackControls(
   validity: readonly FallbackValidity[],
   cameraState: CameraState,
   phase: LoopPhase,
+  render: RenderAvailability = "ok",
 ): readonly FallbackControlView[] {
-  const gate = fallbackGateReason(cameraState, phase);
+  const gate = fallbackGateReason(cameraState, phase, render);
   return validity.map(({ id, label, valid, reason }) =>
     gate !== null ? { id, label, enabled: false, reason: gate } : { id, label, enabled: valid, reason: valid ? null : reason },
   );

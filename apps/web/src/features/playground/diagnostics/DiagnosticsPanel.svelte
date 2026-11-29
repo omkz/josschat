@@ -13,11 +13,17 @@
   interface Props {
     /** Reads the current snapshot; `null` when diagnostics are unavailable. */
     read: () => DiagnosticsSnapshot | null;
+    /**
+     * Slot for panel controls shown above the values, for example the manual
+     * quality selector. Rendered from the caller's state, not from the
+     * throttled reader, so a selection shows at once.
+     */
+    controls?: Snippet;
     /** Slot for panel actions, for example the JSON export (task 24.3). */
     actions?: Snippet;
   }
 
-  let { read, actions }: Props = $props();
+  let { read, controls, actions }: Props = $props();
 
   let open = $state(false);
   let rows = $state.raw<readonly DiagnosticsRow[] | null>(null);
@@ -63,6 +69,9 @@
   </h2>
   <div id="diagnostics-content" class="content" hidden={!open}>
     {#if open}
+      {#if controls}
+        <div class="controls">{@render controls()}</div>
+      {/if}
       {#if !available}
         <p class="note">Diagnostics are not available.</p>
       {:else if rows !== null}
@@ -164,6 +173,10 @@
     color: var(--color-text);
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
+  }
+  .controls {
+    display: grid;
+    gap: var(--space-3);
   }
   .actions {
     display: flex;

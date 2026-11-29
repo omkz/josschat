@@ -21,18 +21,36 @@
     EFFECT_LABELS,
     LOOP_ERROR_MESSAGE,
     RESUMED_NOTICE,
+    STRUGGLING_NOTICE,
     TRACKING_ERROR_MESSAGE,
   } from './captureStatus';
-  import { createPlaygroundOrchestrator, type OrchestratorSnapshot } from './orchestrator';
+  import {
+    createPlaygroundOrchestrator,
+    qualitySelectionOf,
+    type OrchestratorSnapshot,
+    type QualitySelection,
+  } from './orchestrator';
   import { DEFAULT_ACTIVE_EFFECT, EFFECT_DEFINITIONS, EFFECT_IDS, type ActiveEffectId } from './effects';
   import { createEffectVisualSwitcher } from './effectVisuals';
   import FallbackControls from './FallbackControls.svelte';
   import GestureHint from './GestureHint.svelte';
-  import { describeEffectStates, describeFallbackControls, type FallbackControlId } from './fallbackAvailability';
+  import {
+    describeEffectStates,
+    describeFallbackControls,
+    type FallbackControlId,
+    type RenderAvailability,
+  } from './fallbackAvailability';
   import { bindPageLifecycle, createPlaygroundSession, type PlaygroundSession } from './playgroundSession';
   import DiagnosticsPanel from './diagnostics/DiagnosticsPanel.svelte';
   import DiagnosticsExportButton from './diagnostics/DiagnosticsExportButton.svelte';
-  import { createAnnouncer, describeRenderError, type AnnouncerInput } from './announcer';
+  import QualitySelector from './diagnostics/QualitySelector.svelte';
+  import {
+    createAnnouncer,
+    describeRenderError,
+    RENDER_RECOVERING_MESSAGE,
+    RENDER_RETRY_LABEL,
+    type AnnouncerInput,
+  } from './announcer';
   import { createReducedMotionSource, matchReducedMotion } from './reducedMotion';
 
   /** Creates a fresh, unconnected set of engines and the session that owns them. */
@@ -81,6 +99,9 @@
         onRenderError(reason) {
           renderError = reason;
         },
+        onRenderRecovering(recovering) {
+          renderRecovering = recovering;
+        },
       },
       document,
       getVideo: () => videoEl,
@@ -97,6 +118,11 @@
   let cameraError = $state<CameraError | null>(null);
   let loop = $state.raw<OrchestratorSnapshot>(session.getSnapshot());
   let renderError = $state<RenderErrorReason | null>(null);
+  // WebGL context lost, restore pending (Requirement 6.8).
+  let renderRecovering = $state(false);
+  // Bumped by the render retry so the {#key} block creates a fresh canvas: a
+  // canvas whose context stayed lost cannot produce a working context again.
+  let canvasGeneration = $state(0);
   let videoEl = $state<HTMLVideoElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let controlsEl = $state<HTMLElement | null>(null);
@@ -108,10 +134,21 @@
   );
   const trackingLine = $derived(describeTracking(loop));
   const compositeVisible = $derived(
-    cameraState === 'active' && renderError === null && loop.phase !== 'idle' && loop.phase !== 'disposed',
+    cameraState === 'active' &&
+      renderError === null &&
+      !renderRecovering &&
+      loop.phase !== 'idle' &&
+      loop.phase !== 'disposed',
   );
-  // Fallback_Controls: camera/loop gate over the reducer validity in the snapshot (Requirements 11.3, 11.4).
-  const fallbackControls = $derived(describeFallbackControls(loop.fallback, cameraState, loop.phase));
+  const renderAvailability = $derived<RenderAvailability>(
+    renderRecovering ? 'recovering' : renderError !== null ? 'failed' : 'ok',
+  );
+  // Fallback_Controls: camera/loop/render gate over the reducer validity in the snapshot (Requirements 6.8, 11.3, 11.4).
+  const fallbackControls = $derived(
+    describeFallbackControls(loop.fallback, cameraState, loop.phase, renderAvailability),
+  );
+  // Retry control after a failed context restore (Requirement 6.8).
+  const showRenderRetry = $derived(renderError === 'context-lost');
   const effectStateLine = $derived(describeEffectStates(loop.activeEffect, loop.effectStates));
   const renderErrorMessage = $derived(renderError === null ? null : describeRenderError(renderError));
   // Tracking-stage failure (Requirement 15.4): rendering and the Fallback_Controls keep running.
@@ -153,8 +190,10 @@
       models: loop.models,
       tracked: loop.tracked,
       renderError,
+      renderRecovering,
       failedModels: loop.failedModels,
       trackingFailed: loop.error?.component === 'tracking',
+      deviceStruggling: loop.deviceStruggling,
     };
     untrack(() => announce(input));
     return clearAnnounceTimer;
@@ -239,8 +278,30 @@
     void keepFocus();
   }
 
+  /**
+   * Re-initializes rendering on a fresh canvas without restarting the camera
+   * (Requirement 6.8). The {#key} block replaces the canvas element; the
+   * session then initializes the Render_Engine on it, which releases the old
+   * renderer and its listeners.
+   */
+  async function retryRender(): Promise<void> {
+    canvasGeneration += 1;
+    await tick();
+    session.retryRender();
+    void keepFocus();
+  }
+
   function dismissNotice(): void {
     session.dismissPausedNotice();
+    void keepFocus();
+  }
+
+  /** Manual Quality_Tier or Automatic (Requirement 13.7); camera, gestures and effects continue (13.5). */
+  function selectQuality(selection: QualitySelection): void {
+    session.selectQuality(selection);
+  }
+  function dismissStrugglingNotice(): void {
+    session.dismissStrugglingNotice();
     void keepFocus();
   }
 </script>
@@ -253,12 +314,14 @@
 
   <section class="preview" aria-label="Camera preview">
     <!-- Composite_Canvas, drawn unmirrored; mirrored and scaled through CSS only (Requirements 3.1, 3.5, 3.8). -->
-    <canvas
-      bind:this={canvasEl}
-      class:visible={compositeVisible}
-      data-composite-state={loop.compositeMayBeFrozen ? 'possibly-frozen' : 'live'}
-      aria-hidden="true"
-    ></canvas>
+    {#key canvasGeneration}
+      <canvas
+        bind:this={canvasEl}
+        class:visible={compositeVisible}
+        data-composite-state={loop.compositeMayBeFrozen ? 'possibly-frozen' : 'live'}
+        aria-hidden="true"
+      ></canvas>
+    {/key}
     <!-- Hidden source for tracking and the composite; never shown directly. -->
     <video bind:this={videoEl} class="source" muted playsinline autoplay aria-hidden="true"></video>
     {#if !compositeVisible}
@@ -330,13 +393,25 @@
         </div>
       {/if}
 
+      <!-- Requirement 13.6: lowest Quality_Tier and FPS still below the degrade threshold. Clears itself when the condition ends. -->
+      {#if cameraState === 'active' && loop.strugglingNotice}
+        <div class="notice" data-testid="struggling-notice">
+          <p id="struggling-notice-text">{STRUGGLING_NOTICE}</p>
+          <button type="button" aria-describedby="struggling-notice-text" onclick={dismissStrugglingNotice}>
+            Dismiss notice
+          </button>
+        </div>
+      {/if}
+
       {#if loop.phase === 'error'}
         <p class="alert">{LOOP_ERROR_MESSAGE}</p>
       {:else if cameraState === 'active' && trackingFailed}
         <p class="alert">{TRACKING_ERROR_MESSAGE}</p>
       {/if}
       {#if renderErrorMessage !== null}
-        <p class="alert">{renderErrorMessage}</p>
+        <p class="alert" data-testid="render-error">{renderErrorMessage}</p>
+      {:else if renderRecovering}
+        <p class="alert" data-testid="render-recovering">{RENDER_RECOVERING_MESSAGE}</p>
       {/if}
 
       {#if trackingLine !== null}
@@ -356,6 +431,9 @@
             {trackingFailed ? 'Restart tracking' : 'Retry loading models'}
           </button>
         {/if}
+        {#if showRenderRetry}
+          <button type="button" onclick={retryRender}>{RENDER_RETRY_LABEL}</button>
+        {/if}
         {#if status.canStop}
           <button type="button" onclick={stopCamera}>
             {cameraState === 'requesting' ? 'Cancel camera request' : 'Stop camera'}
@@ -365,6 +443,9 @@
     </section>
     <!-- Reads through the current session; `session` is replaced on a back/forward-cache restore. -->
     <DiagnosticsPanel read={() => session.readDiagnostics()}>
+      {#snippet controls()}
+        <QualitySelector value={qualitySelectionOf(loop)} onSelect={selectQuality} />
+      {/snippet}
       {#snippet actions()}
         <DiagnosticsExportButton read={() => session.readDiagnostics()} readHistory={() => session.readDiagnosticsHistory()} />
       {/snippet}

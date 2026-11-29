@@ -8,10 +8,12 @@
  * registers them before their content changes:
  * - polite (`role="status"`): camera state and errors, Paused_State and
  *   resume, tracking-model load failure (naming the failed models) and its
- *   retry, tracking tracked/lost;
+ *   retry, tracking tracked/lost, and the device-struggling notice
+ *   (Requirement 13.6) when the condition starts;
  * - assertive (`role="alert"`): only the failures that stop the preview or
  *   gesture control without user action: the loop error, a tracking-stage
- *   failure and a render error. Assertive is justified there because the
+ *   failure, a render error and the WebGL context-loss recovery status
+ *   (Requirement 6.8), which the restore result or the timeout error replaces. Assertive is justified there because the
  *   user may be gesturing at a preview or a tracker that has stopped. The visible error text has no live role of its own, so each
  *   error is announced once. The assertive region is cleared when no error
  *   is active, so the same error is announced again if it happens again.
@@ -41,6 +43,7 @@ import {
   describeTracking,
   isPausedState,
   LOOP_ERROR_MESSAGE,
+  STRUGGLING_NOTICE,
   TRACKING_ERROR_MESSAGE,
   TRACKING_RETRY_ANNOUNCEMENT,
 } from "./captureStatus";
@@ -55,10 +58,24 @@ export const ANNOUNCER_TIMING = Object.freeze({
 
 export const RESUMED_ANNOUNCEMENT = "The tab is visible again. Rendering and tracking resumed.";
 
+/**
+ * Visible and announced while the Render_Engine waits for a lost WebGL
+ * context to be restored (Requirement 6.8). Cleared on restore; replaced by
+ * the "context-lost" render error when the restore times out.
+ */
+export const RENDER_RECOVERING_MESSAGE =
+  "Rendering stopped because the graphics context was lost. Trying to recover. The camera stays on.";
+
+/** Label of the retry control shown after a failed context restore (Requirement 6.8). */
+export const RENDER_RETRY_LABEL = "Retry rendering";
+
 /** Visible and announced text for a render error. */
 export function describeRenderError(reason: RenderErrorReason): string {
   if (reason === "webgl-unsupported") {
     return "WebGL not supported. This browser or device cannot show the camera preview and effects.";
+  }
+  if (reason === "context-lost") {
+    return `Rendering failed. The graphics context could not be restored. Select ${RENDER_RETRY_LABEL} to try again, or reload the page.`;
   }
   return "Rendering failed. Reload the page to try again.";
 }
@@ -71,14 +88,21 @@ export interface AnnouncerInput {
   readonly models: ModelStatus;
   readonly tracked: boolean;
   readonly renderError: RenderErrorReason | null;
+  /** True while the Render_Engine waits for a lost WebGL context to be restored (Requirement 6.8). */
+  readonly renderRecovering?: boolean;
   /** Models named by a model-load failure (Requirement 4.9); empty or omitted when unknown. */
   readonly failedModels?: readonly TrackingModel[];
   /** True when the tracking stage threw and tracking stopped (Requirement 15.4). */
   readonly trackingFailed?: boolean;
+  /** Snapshot `deviceStruggling` (Requirement 13.6); announced when it turns true. */
+  readonly deviceStruggling?: boolean;
 }
 
 export interface AnnouncerStep {
-  /** New polite region text, or null to leave it unchanged. Never repeats the current text. */
+  /**
+   * New polite region text (`""` clears it), or null to leave it unchanged.
+   * Never repeats the current text.
+   */
   readonly polite: string | null;
   /** New assertive region text (`""` clears it), or null to leave it unchanged. */
   readonly assertive: string | null;
@@ -107,6 +131,7 @@ export function createAnnouncer(): Announcer {
   // Model-load error or tracking failure in the previous step; a change to loading means a retry.
   let trackingUnavailable = false;
   let trackingEffect: ActiveEffectId | null = null;
+  let wasStruggling = false;
   const tracking: TrackingMemory = {
     announced: null,
     announcedAtMs: Number.NEGATIVE_INFINITY,
@@ -170,11 +195,13 @@ export function createAnnouncer(): Announcer {
       const error =
         input.renderError !== null
           ? describeRenderError(input.renderError)
-          : input.phase === "error"
-            ? LOOP_ERROR_MESSAGE
-            : trackingFailed
-              ? TRACKING_ERROR_MESSAGE
-              : "";
+          : input.renderRecovering === true
+            ? RENDER_RECOVERING_MESSAGE
+            : input.phase === "error"
+              ? LOOP_ERROR_MESSAGE
+              : trackingFailed
+                ? TRACKING_ERROR_MESSAGE
+                : "";
 
       const politeParts: string[] = [];
       let assertive: string | null = null;
@@ -186,6 +213,7 @@ export function createAnnouncer(): Announcer {
         modelErrorAnnounced = modelError;
         trackingUnavailable = modelError || trackingFailed;
         trackingEffect = input.activeEffect;
+        wasStruggling = loopLive && input.deviceStruggling === true;
         // A visible initial tracking value counts as known, but sets no interval.
         if (loopLive && input.phase === "running" && input.models === "ready") tracking.announced = input.tracked;
         assertiveText = error;
@@ -211,6 +239,14 @@ export function createAnnouncer(): Announcer {
       }
       trackingUnavailable = modelError || trackingFailed;
 
+      // Announced once per episode. When it ends while it is still the region text, the region is
+      // cleared below so a later episode is announced again.
+      const struggling = loopLive && input.deviceStruggling === true;
+      const strugglingStarted = struggling && !wasStruggling;
+      const strugglingEnded = !struggling && wasStruggling;
+      wasStruggling = struggling;
+      if (strugglingStarted) politeParts.push(STRUGGLING_NOTICE);
+
       const t = stepTracking(input, nowMs, input.phase === "running" && !trackingFailed);
       if (t.text !== null) politeParts.push(t.text);
 
@@ -224,6 +260,9 @@ export function createAnnouncer(): Announcer {
       if (joined !== "" && joined !== politeText) {
         politeText = joined;
         polite = joined;
+      } else if (joined === "" && strugglingEnded && politeText === STRUGGLING_NOTICE) {
+        politeText = "";
+        polite = "";
       }
       return { polite, assertive, recheckAtMs: t.recheck };
     },

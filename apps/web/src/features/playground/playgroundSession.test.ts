@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createCameraController, type CameraError, type CameraState } from "../../engines/camera/cameraController";
 import type { EffectVisual } from "../../engines/render/effectVisual";
-import type { RenderEngineStateListener } from "../../engines/render/renderEngine";
-import type { RenderErrorReason } from "../../engines/render/webgl";
+import type { RenderEngineState, RenderEngineStateListener } from "../../engines/render/renderEngine";
+import { RenderEngineError, type RenderErrorReason } from "../../engines/render/webgl";
 import type { MediaPipeVision } from "../../engines/tracking/mediapipeVision";
 import { createTrackingEngine, type TrackingModel } from "../../engines/tracking/trackingEngine";
 import { createEffectVisualSwitcher } from "./effectVisuals";
@@ -122,18 +122,41 @@ function mockTarget<T extends object>(extra: T, log?: string[]) {
   });
 }
 
-/** MOCK Render_Engine: counts init, dispose, state listeners and registered visuals. */
+/**
+ * MOCK Render_Engine: counts init, dispose, state listeners and registered
+ * visuals. `init` records its canvas and enters `ready` like the real engine
+ * (notifying listeners on a change); `emit` plays a state change the real
+ * engine would make on WebGL context loss, restore or restore timeout.
+ */
 function mockRender(log: string[]) {
   const stateListeners = new Set<RenderEngineStateListener>();
   const visuals = new Map<string, EffectVisual>();
-  const counts = { init: 0, dispose: 0, renders: 0, reducedMotion: [] as boolean[] };
+  const counts = { init: 0, dispose: 0, renders: 0, reducedMotion: [] as boolean[], initCanvases: [] as HTMLCanvasElement[] };
   const render = {
-    error: null,
+    state: "uninitialized" as RenderEngineState,
+    error: null as RenderEngineError | null,
+    canvas: null as HTMLCanvasElement | null,
     counts,
     stateListeners,
     visuals,
-    init() {
+    /** When set, the next `init` fails with this reason (the real engine enters `error` first). */
+    failNextInit: null as RenderErrorReason | null,
+    init(canvas: HTMLCanvasElement) {
       counts.init += 1;
+      counts.initCanvases.push(canvas);
+      render.canvas = canvas;
+      if (render.failNextInit !== null) {
+        const failure = new RenderEngineError(render.failNextInit);
+        render.failNextInit = null;
+        render.emit("error", failure);
+        throw failure;
+      }
+      if (render.state !== "ready") render.emit("ready", null);
+    },
+    emit(state: RenderEngineState, error: RenderEngineError | null) {
+      render.state = state;
+      render.error = error;
+      for (const listener of [...stateListeners]) listener(state, error);
     },
     onStateChange(listener: RenderEngineStateListener) {
       stateListeners.add(listener);
@@ -174,12 +197,14 @@ function recordingView() {
   const camera: CameraState[] = [];
   const loops: OrchestratorSnapshot[] = [];
   const renderErrors: (RenderErrorReason | null)[] = [];
+  const renderRecovering: boolean[] = [];
   const view: PlaygroundSessionView = {
     onCamera: (state: CameraState, _error: CameraError | null) => camera.push(state),
     onLoop: (snapshot) => loops.push(snapshot),
     onRenderError: (reason) => renderErrors.push(reason),
+    onRenderRecovering: (recovering) => renderRecovering.push(recovering),
   };
-  return { view, camera, loops, renderErrors };
+  return { view, camera, loops, renderErrors, renderRecovering };
 }
 
 function setup() {
@@ -253,7 +278,8 @@ function setup() {
 
   const v = { srcObject: null as MediaProvider | null, currentTime: 0, readyState: 4, videoWidth: 640, videoHeight: 480 };
   const video = v as unknown as HTMLVideoElement;
-  const canvas = {} as HTMLCanvasElement;
+  // MOCK canvas elements; `swapCanvas` stands in for the view's {#key} re-creation.
+  let canvas = {} as HTMLCanvasElement;
   const rec = recordingView();
   const teardownErrors: string[] = [];
   const engines: PlaygroundSessionEngines = { camera, tracking, render, visuals, orchestrator };
@@ -283,6 +309,11 @@ function setup() {
     rec,
     teardownErrors,
     pendingFrames: () => pending.size,
+    canvas: () => canvas,
+    swapCanvas() {
+      canvas = {} as HTMLCanvasElement;
+      return canvas;
+    },
     frames,
     frame(ms = 40) {
       time += ms;
@@ -502,6 +533,142 @@ describe("error paths through the session (4.9, 15.4)", () => {
     expect(s.render.counts.renders).toBe(renders + 1);
     expect(s.pendingFrames()).toBe(1);
     expect(s.teardownErrors).toEqual([]);
+  });
+});
+
+describe("render recovery after WebGL context loss (6.8; task 34.4)", () => {
+  // Context loss, restore and the restore timeout are played by the MOCK
+  // Render_Engine's `emit`; the real engine's own transitions are covered in
+  // renderEngine tests. These check what the session publishes and that the
+  // camera and the loop are left alone.
+  const lost = () => new RenderEngineError("context-lost");
+
+  it("publishes recovering on loss and clears it on restore, with the camera and loop untouched", async () => {
+    const s = setup();
+    s.session.connect();
+    const media = await startActive(s);
+    expect(s.rec.renderRecovering).toEqual([false]);
+
+    s.render.emit("context-lost", null);
+    expect(s.rec.renderRecovering).toEqual([false, true]);
+    // The loop keeps ticking; the camera stays live.
+    const renders = s.render.counts.renders;
+    s.frame();
+    expect(s.render.counts.renders).toBe(renders + 1);
+    expect(s.pendingFrames()).toBe(1);
+    expect(s.camera.state).toBe("active");
+    expect(media.track.stopped).toBe(0);
+
+    s.render.emit("ready", null);
+    expect(s.rec.renderRecovering).toEqual([false, true, false]);
+    expect(s.rec.renderErrors.at(-1)).toBeNull();
+    expect(s.gum.requests).toHaveLength(1);
+  });
+
+  it("falls through to the context-lost error on timeout; retry needs a fresh canvas and keeps the camera", async () => {
+    const s = setup();
+    s.session.connect();
+    const media = await startActive(s);
+    const firstCanvas = s.canvas();
+
+    s.render.emit("context-lost", null);
+    s.render.emit("error", lost());
+    expect(s.rec.renderRecovering).toEqual([false, true, false]);
+    expect(s.rec.renderErrors.at(-1)).toBe("context-lost");
+
+    // Same canvas: its context stayed lost, so the retry is refused.
+    expect(s.session.retryRender()).toBe(false);
+    expect(s.render.counts.initCanvases.at(-1)).toBe(firstCanvas);
+
+    const fresh = s.swapCanvas();
+    const inits = s.render.counts.init;
+    expect(s.session.retryRender()).toBe(true);
+    expect(s.render.counts.init).toBe(inits + 1);
+    expect(s.render.counts.initCanvases.at(-1)).toBe(fresh);
+    expect(s.rec.renderErrors.at(-1)).toBeNull();
+    // No camera restart: same request, same live track, loop still running.
+    expect(s.gum.requests).toHaveLength(1);
+    expect(media.track.stopped).toBe(0);
+    expect(s.camera.state).toBe("active");
+    expect(s.session.getSnapshot().phase).toBe("running");
+    expect(s.pendingFrames()).toBe(1);
+  });
+
+  it("a late restore after the timeout error clears the error", async () => {
+    const s = setup();
+    s.session.connect();
+    await startActive(s);
+    s.render.emit("context-lost", null);
+    s.render.emit("error", lost());
+    expect(s.rec.renderErrors.at(-1)).toBe("context-lost");
+    s.render.emit("ready", null);
+    expect(s.rec.renderErrors.at(-1)).toBeNull();
+    expect(s.rec.renderRecovering.at(-1)).toBe(false);
+  });
+
+  it("a failed retry publishes the new error and returns false", async () => {
+    const s = setup();
+    s.session.connect();
+    await startActive(s);
+    s.render.emit("context-lost", null);
+    s.render.emit("error", lost());
+    s.swapCanvas();
+    s.render.failNextInit = "renderer-init-failed";
+    expect(s.session.retryRender()).toBe(false);
+    expect(s.rec.renderErrors.at(-1)).toBe("renderer-init-failed");
+    // Not a context-lost error any more, so no further retry is offered.
+    s.swapCanvas();
+    expect(s.session.retryRender()).toBe(false);
+  });
+
+  it("refuses a retry without a context-lost error, before connect and after dispose", async () => {
+    const s = setup();
+    expect(s.session.retryRender()).toBe(false);
+    s.session.connect();
+    await startActive(s);
+    s.swapCanvas();
+    // Ready: nothing to retry.
+    expect(s.session.retryRender()).toBe(false);
+    // Recovering: the restore is still pending.
+    s.render.emit("context-lost", null);
+    expect(s.session.retryRender()).toBe(false);
+    // An error with another reason.
+    s.render.emit("error", new RenderEngineError("renderer-init-failed"));
+    expect(s.session.retryRender()).toBe(false);
+    s.render.emit("error", lost());
+    s.session.dispose();
+    expect(s.session.retryRender()).toBe(false);
+  });
+
+  it("publishes a pending recovery on connect", () => {
+    const s = setup();
+    s.render.emit("context-lost", null);
+    s.session.connect();
+    expect(s.rec.renderRecovering).toEqual([true]);
+    s.render.emit("ready", null);
+    expect(s.rec.renderRecovering).toEqual([true, false]);
+    expect(s.rec.renderErrors.at(-1)).toBeNull();
+  });
+});
+
+describe("quality selection through the session (13.5, 13.7; task 34.4)", () => {
+  it("forwards a manual tier and Automatic without a camera restart, and ignores both after dispose", async () => {
+    const s = setup();
+    s.session.connect();
+    const media = await startActive(s);
+    s.session.selectQuality("reducedCadence");
+    expect(s.rec.loops.at(-1)).toMatchObject({ qualityTier: "reducedCadence", qualityMode: "manual" });
+    s.session.selectQuality("auto");
+    expect(s.rec.loops.at(-1)).toMatchObject({ qualityTier: "reducedCadence", qualityMode: "auto" });
+    expect(s.gum.requests).toHaveLength(1);
+    expect(media.track.stopped).toBe(0);
+    expect(s.session.getSnapshot()).toMatchObject({ phase: "running", models: "ready" });
+
+    const loops = s.rec.loops.length;
+    s.session.dispose();
+    s.session.selectQuality("low");
+    s.session.dismissStrugglingNotice();
+    expect(s.rec.loops).toHaveLength(loops);
   });
 });
 
