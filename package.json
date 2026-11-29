@@ -7,10 +7,10 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "pnpm --filter @josschat/web dev",
+    "dev": "pnpm --recursive --parallel --stream run dev",
     "build": "pnpm --filter @josschat/web build",
-    "test": "pnpm --filter @josschat/web test",
-    "typecheck": "pnpm --filter @josschat/web typecheck",
+    "test": "pnpm --recursive --no-bail run test",
+    "typecheck": "pnpm --recursive --no-bail run typecheck",
     "test:e2e": "pnpm --filter @josschat/web test:e2e",
     "setup:models": "pnpm --filter @josschat/web setup:models"
   }

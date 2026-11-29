@@ -29,10 +29,23 @@ function parseAllowedHosts(raw: string | undefined): string[] {
   return hosts;
 }
 
+/**
+ * Dev_Proxy target: the API_Server's loopback address. Follows the same
+ * HOST/PORT variables the API reads (defaults 127.0.0.1:8787), so a changed
+ * port in the root `.env` keeps both sides in sync.
+ */
+function apiProxyTarget(env: Record<string, string>): string {
+  const host = env['HOST']?.trim() || '127.0.0.1';
+  const port = env['PORT']?.trim() || '8787';
+  const urlHost = host.includes(':') ? `[${host}]` : host;
+  return `http://${urlHost}:${port}`;
+}
+
 export default defineConfig(({ mode }) => {
   // Reads the root `.env` and the process environment. Prefix '' is safe here:
   // these values configure the dev server and are never exposed to client code.
   const env = loadEnv(mode, repoRoot, '');
+  const apiTarget = apiProxyTarget(env);
   return {
     plugins: [svelte()],
     // Component tests mount Svelte in jsdom, which needs Svelte's browser build.
@@ -42,6 +55,13 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       // Vite always accepts localhost and IP addresses; anything else must be listed.
       allowedHosts: parseAllowedHosts(env[ALLOWED_HOSTS_VAR]),
+      // Same-origin /api and /ws go to the API_Server. Host and Origin pass
+      // through unchanged so the API's Origin check sees the browser origin;
+      // xfwd adds X-Forwarded-For for the API's trusted-proxy client IP.
+      proxy: {
+        '^/api(?:[/?]|$)': { target: apiTarget, xfwd: true },
+        '^/ws(?:[/?]|$)': { target: apiTarget, ws: true, xfwd: true },
+      },
     },
     test: {
       environment: 'node',

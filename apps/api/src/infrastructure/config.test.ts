@@ -1,0 +1,149 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ConfigError,
+  DEFAULT_HOST,
+  DEFAULT_PORT,
+  loadConfig,
+  loadConfigOrExit,
+  type EnvSource,
+} from './config';
+
+const AUTH_SECRET = 'a'.repeat(32) + '-auth-secret-value';
+const TURN_SECRET = 'turn-shared-secret-value';
+
+const validEnv: EnvSource = {
+  NODE_ENV: 'development',
+  JOSSCHAT_DATABASE_FILE: './data/josschat.db',
+  BETTER_AUTH_SECRET: AUTH_SECRET,
+  JOSSCHAT_ALLOWED_ORIGINS: 'http://localhost:5173',
+  JOSSCHAT_STUN_URLS: 'stun:stun.example.com:3478',
+};
+
+function configError(env: EnvSource): ConfigError {
+  try {
+    loadConfig(env);
+  } catch (error) {
+    if (error instanceof ConfigError) return error;
+    throw error;
+  }
+  throw new Error('expected loadConfig to throw ConfigError');
+}
+
+describe('loadConfig', () => {
+  it('returns a typed config with defaults for HOST and PORT', () => {
+    const config = loadConfig(validEnv);
+    expect(config).toEqual({
+      mode: 'development',
+      databaseFile: './data/josschat.db',
+      betterAuthSecret: AUTH_SECRET,
+      allowedOrigins: ['http://localhost:5173'],
+      devAllowedHosts: [],
+      stunUrls: ['stun:stun.example.com:3478'],
+      turn: null,
+      host: DEFAULT_HOST,
+      port: DEFAULT_PORT,
+    });
+    expect(Object.isFrozen(config)).toBe(true);
+  });
+
+  it('parses lists, tunnel hosts, TURN and listen address', () => {
+    const config = loadConfig({
+      ...validEnv,
+      JOSSCHAT_ALLOWED_ORIGINS: ' http://localhost:5173 , http://127.0.0.1:5173 ',
+      JOSSCHAT_DEV_ALLOWED_HOSTS: 'Abc.Tunnel.example.com',
+      JOSSCHAT_STUN_URLS: 'stun:a.example.com,stuns:[::1]:5349',
+      JOSSCHAT_TURN_URLS: 'turn:turn.example.com:3478?transport=udp,turns:turn.example.com:5349',
+      JOSSCHAT_TURN_SHARED_SECRET: TURN_SECRET,
+      HOST: '::1',
+      PORT: '9000',
+    });
+    expect(config.allowedOrigins).toEqual(['http://localhost:5173', 'http://127.0.0.1:5173']);
+    expect(config.devAllowedHosts).toEqual(['abc.tunnel.example.com']);
+    expect(config.stunUrls).toEqual(['stun:a.example.com', 'stuns:[::1]:5349']);
+    expect(config.turn).toEqual({
+      urls: ['turn:turn.example.com:3478?transport=udp', 'turns:turn.example.com:5349'],
+      sharedSecret: TURN_SECRET,
+    });
+    expect(config.host).toBe('::1');
+    expect(config.port).toBe(9000);
+  });
+
+  it('names every missing required variable', () => {
+    const error = configError({});
+    expect(error.variables).toEqual([
+      'JOSSCHAT_DATABASE_FILE',
+      'BETTER_AUTH_SECRET',
+      'JOSSCHAT_ALLOWED_ORIGINS',
+      'JOSSCHAT_STUN_URLS',
+    ]);
+    for (const variable of error.variables) expect(error.message).toContain(variable);
+  });
+
+  it('treats an unset NODE_ENV as production and rejects unknown modes', () => {
+    expect(loadConfig({ ...validEnv, NODE_ENV: undefined, HOST: '0.0.0.0' }).mode).toBe('production');
+    expect(configError({ ...validEnv, NODE_ENV: 'staging' }).variables).toEqual(['NODE_ENV']);
+  });
+
+  it.each([
+    ['BETTER_AUTH_SECRET', { BETTER_AUTH_SECRET: 'short-secret-value' }],
+    ['JOSSCHAT_ALLOWED_ORIGINS', { JOSSCHAT_ALLOWED_ORIGINS: 'http://localhost:5173/' }],
+    ['JOSSCHAT_ALLOWED_ORIGINS', { JOSSCHAT_ALLOWED_ORIGINS: 'ftp://localhost:5173' }],
+    ['JOSSCHAT_ALLOWED_ORIGINS', { NODE_ENV: 'production', HOST: '0.0.0.0', JOSSCHAT_ALLOWED_ORIGINS: 'http://chat.example.com' }],
+    ['JOSSCHAT_DEV_ALLOWED_HOSTS', { JOSSCHAT_DEV_ALLOWED_HOSTS: '*.example.com' }],
+    ['JOSSCHAT_DEV_ALLOWED_HOSTS', { JOSSCHAT_DEV_ALLOWED_HOSTS: 'https://abc.example.com' }],
+    ['JOSSCHAT_STUN_URLS', { JOSSCHAT_STUN_URLS: 'turn:stun.example.com' }],
+    ['JOSSCHAT_STUN_URLS', { JOSSCHAT_STUN_URLS: 'stun:stun.example.com:70000' }],
+    ['JOSSCHAT_TURN_URLS', { JOSSCHAT_TURN_URLS: 'http://turn.example.com', JOSSCHAT_TURN_SHARED_SECRET: TURN_SECRET }],
+    ['JOSSCHAT_TURN_URLS', { JOSSCHAT_TURN_SHARED_SECRET: TURN_SECRET }],
+    ['JOSSCHAT_TURN_SHARED_SECRET', { JOSSCHAT_TURN_URLS: 'turn:turn.example.com' }],
+    ['JOSSCHAT_TURN_SHARED_SECRET', { JOSSCHAT_TURN_URLS: 'turn:turn.example.com', JOSSCHAT_TURN_SHARED_SECRET: 'short' }],
+    ['HOST', { HOST: '0.0.0.0' }],
+    ['PORT', { PORT: '0' }],
+    ['PORT', { PORT: '80a' }],
+  ] as const)('rejects an invalid %s', (variable, overrides) => {
+    expect(configError({ ...validEnv, ...overrides }).variables).toEqual([variable]);
+  });
+
+  it('exits at startup naming the invalid variable without printing its value', () => {
+    const leakedSecret = 'startup-secret-never-printed';
+    const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as typeof process.exit);
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(() =>
+        loadConfigOrExit({ ...validEnv, BETTER_AUTH_SECRET: leakedSecret, JOSSCHAT_STUN_URLS: undefined }),
+      ).toThrow('exit:1');
+      expect(exit).toHaveBeenCalledWith(1);
+      const printed = stderr.mock.calls.flat().join('\n');
+      expect(printed).toContain('BETTER_AUTH_SECRET');
+      expect(printed).toContain('JOSSCHAT_STUN_URLS');
+      expect(printed).not.toContain(leakedSecret);
+    } finally {
+      exit.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+
+  it('never prints the values it read', () => {
+    const leakedSecret = 'do-not-print-this-secret';
+    const leakedTurn = 'turn-secret-shh';
+    const error = configError({
+      ...validEnv,
+      BETTER_AUTH_SECRET: leakedSecret,
+      JOSSCHAT_TURN_URLS: 'turn:turn.example.com',
+      JOSSCHAT_TURN_SHARED_SECRET: leakedTurn,
+      JOSSCHAT_ALLOWED_ORIGINS: 'http://leaky-origin.example/path',
+      PORT: '123456',
+    });
+    expect(error.variables).toEqual([
+      'BETTER_AUTH_SECRET',
+      'JOSSCHAT_ALLOWED_ORIGINS',
+      'JOSSCHAT_TURN_SHARED_SECRET',
+      'PORT',
+    ]);
+    for (const value of [leakedSecret, leakedTurn, 'leaky-origin', '123456']) {
+      expect(error.message).not.toContain(value);
+    }
+  });
+});
