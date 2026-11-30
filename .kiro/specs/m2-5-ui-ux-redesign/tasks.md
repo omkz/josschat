@@ -45,7 +45,7 @@ TypeScript + Svelte 5 in `apps/web`. The work re-skins and re-routes existing M1
   - Update `view.test.ts` and `entry.test.ts` as the routing test: `/` → home, `/chat` → home via replace, unknown → home, `/playground` unchanged, `/login` with a session → `/`, sign-in → `/`, session-read failure → guest with notice.
   - _Requirements: 1.1–1.8, 11.7, 11.8_
 
-- [-] 6. Final checkpoint: full verification and manual checklist
+- [x] 6. Final checkpoint: full verification and manual checklist
   - Run once: `pnpm --filter @josschat/web test` and `pnpm --filter @josschat/api test` (both `vitest run`), `pnpm typecheck`, and `pnpm build`. Fix regressions without weakening tests. Confirm that `peerConnection.test.ts` passes and that `engines/` and `packages/shared` show no changes beyond task 1 (`git diff --stat`).
   - Write `docs/m2-5-manual-verification.md` with steps for desktop Chrome and Android Chrome: both split orientations (resizing and rotation), safe areas and no scrolling at 360×640 and 640×360, a full two-device Match (Start, Next, Stop, Report, Block, mute and camera-off seen remotely), switching effects between None, Ghost and Spell during a Match, opening and closing the Secondary_Panel with Escape and focus return, and the guest preview followed by Start → `/login`. Record the automated results, and list the manual results separately as pending.
   - Ensure all tests pass, ask the user if questions arise.
