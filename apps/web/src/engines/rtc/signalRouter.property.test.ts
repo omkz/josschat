@@ -223,6 +223,9 @@ describe('Property 4: Client applies only Current_Match signals', () => {
             addTransceiver() {
               return { sender: {} as RTCRtpSender };
             }
+            getTransceivers() {
+              return [];
+            }
             createOffer() {
               return hold(() => ({ type: 'offer' as const, sdp: 'local-offer' }));
             }

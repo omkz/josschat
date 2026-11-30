@@ -324,6 +324,9 @@ class CountingPeerConnection implements PeerConnectionLike {
     this.senders.push(sender);
     return { sender: sender.sender as unknown as RTCRtpSender };
   }
+  getTransceivers() {
+    return [];
+  }
   async createOffer() {
     this.negotiation.createOffer += 1;
     return { type: "offer" as const, sdp: "offer" };

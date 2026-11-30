@@ -33,6 +33,7 @@ export interface PeerConnectionLike {
   addTransceiver(trackOrKind: MediaStreamTrack | 'audio' | 'video', init: RTCRtpTransceiverInit): {
     readonly sender: RTCRtpSender;
   };
+  getTransceivers(): readonly PeerTransceiverLike[];
   createOffer(options?: RTCOfferOptions): Promise<RTCSessionDescriptionInit>;
   createAnswer(): Promise<RTCSessionDescriptionInit>;
   setLocalDescription(description: RTCSessionDescriptionInit): Promise<void>;
@@ -41,6 +42,17 @@ export interface PeerConnectionLike {
   setConfiguration(configuration: RTCConfiguration): void;
   close(): void;
 }
+
+/** The subset of `RTCRtpTransceiver` the Answerer uses to bind its senders. */
+export interface PeerTransceiverLike {
+  readonly mid: string | null;
+  direction: RTCRtpTransceiverDirection;
+  readonly sender: RTCRtpSender;
+  readonly receiver: { readonly track: { readonly kind: string } };
+}
+
+/** The part of `RTCRtpSender` that mediaBoundary uses (`replaceTrack` and the current track). */
+export type PeerSender = Pick<RTCRtpSender, 'track' | 'replaceTrack'>;
 
 export type PeerConnectionConstructor = new (configuration: RTCConfiguration) => PeerConnectionLike;
 
@@ -110,9 +122,9 @@ export interface PeerSession {
   readonly gen: number;
   readonly state: PeerSessionState;
   /** Sender of the reserved Audio_Transceiver, for `replaceTrack` by mediaBoundary. */
-  readonly audioSender: RTCRtpSender;
+  readonly audioSender: PeerSender;
   /** Sender of the outgoing video, for `replaceTrack` by mediaBoundary. */
-  readonly videoSender: RTCRtpSender;
+  readonly videoSender: PeerSender;
   /** Offerer: sends the initial offer of the current generation. Answerer: no-op. */
   start(): Promise<void>;
   /** Routes an inbound SDP/ICE message; stale messages are discarded. Never rejects. */
@@ -159,6 +171,30 @@ function toWireCandidate(candidate: RTCIceCandidate): IceCandidate {
   };
 }
 
+interface SenderSlot {
+  /** Real sender once bound (Offerer: at creation; Answerer: after the remote offer). */
+  sender: RTCRtpSender | null;
+  /** Track requested for this sender, kept while it is not bound yet. */
+  track: MediaStreamTrack | null;
+}
+
+function createSenderSlot(track: MediaStreamTrack | null): SenderSlot {
+  return { sender: null, track };
+}
+
+/** Stable handle for mediaBoundary; forwards to the real sender once it is bound. */
+function senderHandle(slot: SenderSlot): PeerSender {
+  return {
+    get track() {
+      return slot.sender !== null ? slot.sender.track : slot.track;
+    },
+    async replaceTrack(track) {
+      slot.track = track;
+      if (slot.sender !== null) await slot.sender.replaceTrack(track);
+    },
+  };
+}
+
 export function createPeerSession(options: PeerSessionOptions): PeerSession {
   const { matchId, role, privacyMode, router, send } = options;
   const timers = options.timers ?? defaultTimers;
@@ -181,8 +217,36 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
   // Initial negotiation carries both m-lines: the reserved Audio_Transceiver (with the
   // Microphone_Track when granted) and the outgoing video (R10.4). Later track changes
   // use replaceTrack on these senders and never renegotiate.
-  const audioSender = pc.addTransceiver(options.micTrack ?? 'audio', { direction: 'sendrecv' }).sender;
-  const videoSender = pc.addTransceiver(options.videoTrack ?? 'video', { direction: 'sendrecv' }).sender;
+  //
+  // Only the Offerer adds transceivers up front. Applying a remote offer never reuses a
+  // transceiver created by addTransceiver (JSEP reuses only addTrack ones), so an Answerer
+  // that pre-added its own would answer recvonly from browser-created transceivers and its
+  // tracks would sit on unassociated senders that never send. The Answerer instead binds
+  // its sender handles to the offer's transceivers before creating the answer.
+  const audioSlot = createSenderSlot(options.micTrack);
+  const videoSlot = createSenderSlot(options.videoTrack);
+  if (role === 'offerer') {
+    audioSlot.sender = pc.addTransceiver(options.micTrack ?? 'audio', { direction: 'sendrecv' }).sender;
+    videoSlot.sender = pc.addTransceiver(options.videoTrack ?? 'video', { direction: 'sendrecv' }).sender;
+  }
+  const audioSender = senderHandle(audioSlot);
+  const videoSender = senderHandle(videoSlot);
+
+  /** Answerer: attaches the sender handles to the transceivers the remote offer created. */
+  async function bindAnswererSenders(): Promise<void> {
+    const used = new Set<PeerTransceiverLike>();
+    for (const [kind, slot] of [['audio', audioSlot], ['video', videoSlot]] as const) {
+      if (slot.sender !== null) continue;
+      const transceiver = pc
+        .getTransceivers()
+        .find((t) => t.mid !== null && t.receiver.track.kind === kind && !used.has(t));
+      if (transceiver === undefined) continue;
+      used.add(transceiver);
+      transceiver.direction = 'sendrecv';
+      slot.sender = transceiver.sender;
+      await transceiver.sender.replaceTrack(slot.track);
+    }
+  }
 
   router.setCurrent(scope);
 
@@ -318,6 +382,8 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
   async function onOffer(sdp: string, token: SignalTarget): Promise<void> {
     try {
       await pc.setRemoteDescription({ type: 'offer', sdp });
+      if (!isCurrent(token)) return;
+      await bindAnswererSenders();
       if (!isCurrent(token)) return;
       remoteDescriptionApplied(token);
       const answer = await pc.createAnswer();

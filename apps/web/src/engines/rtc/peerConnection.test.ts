@@ -3,7 +3,12 @@
 import { describe, expect, it } from 'vitest';
 import { ICE_RESTART_GRACE_MS, PROTOCOL_VERSION } from '@josschat/shared';
 import type { ClientMessage, IceConfig } from '@josschat/shared';
-import { createPeerSession, type PeerConnectionLike, type PeerSessionOptions } from './peerConnection';
+import {
+  createPeerSession,
+  type PeerConnectionLike,
+  type PeerSessionOptions,
+  type PeerTransceiverLike,
+} from './peerConnection';
 import { createSignalRouter, type InboundSignal } from './signalRouter';
 
 const MATCH = 'match-aaaaaaaaaaaaaaaa';
@@ -36,6 +41,11 @@ class MockPeerConnection implements PeerConnectionLike {
   holdRemote: Deferred<void> | null = null;
   rejectCandidates = false;
   answerCalls = 0;
+  /**
+   * MOCK of browser behaviour: applying a remote offer creates one new transceiver per
+   * m-line (recvonly, no track) and never reuses transceivers made by addTransceiver.
+   */
+  offerTransceivers: (PeerTransceiverLike & { sender: { track: MediaStreamTrack | null } })[] = [];
 
   constructor(configuration: RTCConfiguration) {
     this.configurations.push(configuration);
@@ -60,6 +70,25 @@ class MockPeerConnection implements PeerConnectionLike {
   async setRemoteDescription(description: RTCSessionDescriptionInit) {
     this.remoteDescriptions.push(description);
     if (this.holdRemote) await this.holdRemote.promise;
+    if (description.type === 'offer' && this.offerTransceivers.length === 0) {
+      this.offerTransceivers = (['audio', 'video'] as const).map((kind, index) => {
+        const sender = {
+          track: null as MediaStreamTrack | null,
+          async replaceTrack(track: MediaStreamTrack | null) {
+            sender.track = track;
+          },
+        };
+        return {
+          mid: String(index),
+          direction: 'recvonly' as RTCRtpTransceiverDirection,
+          sender: sender as unknown as RTCRtpSender & { track: MediaStreamTrack | null },
+          receiver: { track: { kind } },
+        };
+      });
+    }
+  }
+  getTransceivers() {
+    return this.offerTransceivers;
   }
   async addIceCandidate(candidate: RTCIceCandidateInit) {
     this.candidates.push(candidate);
@@ -221,6 +250,39 @@ describe('createPeerSession (with MOCK RTCPeerConnection)', () => {
     timers.fireAll();
     expect(sent.at(-1)).toEqual({ v: 1, type: 'connect-failed', matchId: MATCH, gen: 1, reason: 'relay-failed' });
     expect(session.state).toEqual({ kind: 'failed', reason: 'relay-failed' });
+  });
+
+  // Regression: the Answerer pre-added its own transceivers, which browsers never associate
+  // with a remote offer, so it answered recvonly and its video never left the device
+  // (media-source present, no outbound-rtp on the real-device desktop Answerer).
+  it('Answerer sends on the transceivers created by the offer, not on pre-added ones', async () => {
+    const video = mockTrack('video');
+    const mic = mockTrack('audio');
+    const { session, pc } = setup({ role: 'answerer', videoTrack: video, micTrack: mic });
+    expect(pc.transceivers).toEqual([]);
+    expect(session.videoSender.track).toBe(video);
+
+    await session.handleSignal(signal('offer', 1));
+    const [audioT, videoT] = pc.offerTransceivers;
+    expect(audioT?.direction).toBe('sendrecv');
+    expect(videoT?.direction).toBe('sendrecv');
+    expect(audioT?.sender.track).toBe(mic);
+    expect(videoT?.sender.track).toBe(video);
+    expect(pc.answerCalls).toBe(1);
+
+    // Later replaceTrack (camera-off, canvas swap, mic retry) reaches the bound sender.
+    const blank = mockTrack('video');
+    await session.videoSender.replaceTrack(blank);
+    expect(videoT?.sender.track).toBe(blank);
+    expect(session.videoSender.track).toBe(blank);
+  });
+
+  it('Answerer keeps a track replaced before the offer arrives', async () => {
+    const { session, pc } = setup({ role: 'answerer', micTrack: null });
+    const lateMic = mockTrack('audio');
+    await session.audioSender.replaceTrack(lateMic);
+    await session.handleSignal(signal('offer', 1));
+    expect(pc.offerTransceivers[0]?.sender.track).toBe(lateMic);
   });
 
   it('Answerer never requests a restart', () => {
