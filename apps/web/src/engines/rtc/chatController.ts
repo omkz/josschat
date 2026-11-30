@@ -50,6 +50,12 @@ import {
   type ModerationAction,
   type PeerSessionSpec,
 } from './chatMachine';
+import {
+  createInteractionSession,
+  type InteractionChangeCause,
+  type InteractionSession,
+  type InteractionSnapshot,
+} from './interaction';
 import type { MediaBoundary, MediaBoundarySnapshot, MediaControlResult } from './mediaBoundary';
 import { createPeerSession, type PeerSession, type PeerSessionOptions } from './peerConnection';
 import { createSignalRouter, type InboundSignal, type SignalRouter } from './signalRouter';
@@ -70,6 +76,20 @@ export const SESSION_RECHECK_ATTEMPT = 3;
 export const ME_PATH = '/api/me';
 export const REPORT_PATH = '/api/report';
 export const BLOCK_PATH = '/api/block';
+
+/** Interaction state while no interaction session exists (no Current_Match, or a guest). */
+export const IDLE_INTERACTION: InteractionSnapshot = Object.freeze({
+  status: 'waiting',
+  available: false,
+  sendFailed: false,
+  outgoing: null,
+  incoming: null,
+});
+
+const INTERACTION_ANNOUNCEMENTS: Readonly<Record<InteractionChangeCause, string>> = Object.freeze({
+  sent: 'Fireball sent',
+  received: 'Fireball received',
+});
 
 export interface ChatAnnouncement {
   /** Increments per announcement, so the view can re-announce an identical text. */
@@ -94,6 +114,8 @@ export interface ChatUiState {
   readonly moderationPending: ModerationAction | null;
   readonly media: MediaBoundarySnapshot;
   readonly announcement: ChatAnnouncement | null;
+  /** Cross-screen interaction of the Current_Match; `IDLE_INTERACTION` without one. */
+  readonly interaction: InteractionSnapshot;
 }
 
 export type ChatUiListener = (state: ChatUiState) => void;
@@ -158,6 +180,8 @@ export interface ChatController {
   setMuted(muted: boolean): MediaControlResult;
   setCameraOff(cameraOff: boolean): Promise<MediaControlResult>;
   retryMic(): Promise<void>;
+  /** Sends one Fireball_Throw over the Interaction_Channel when available; otherwise a no-op. */
+  throwFireball(): void;
   /** Closes the peer and the socket, stops the outgoing tracks and clears timers. Idempotent. */
   dispose(): void;
 }
@@ -190,6 +214,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let peer: ActivePeer | null = null;
   let peerToken = 0;
   let remoteStream: MediaStream | null = null;
+  /** Interaction session of one Match; survives peer rebuilds within that Match (R6.2). */
+  let interaction: InteractionSession | null = null;
+  let interactionMatchId: string | null = null;
   const timerHandles = new Map<ChatTimer['name'], unknown>();
 
   let moderationPending: ModerationAction | null = null;
@@ -226,6 +253,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       moderationPending,
       media: media.snapshot,
       announcement,
+      interaction: interaction?.snapshot ?? IDLE_INTERACTION,
     });
   }
 
@@ -283,6 +311,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       draining = false;
       queue.length = 0;
     }
+    // Chat_State gate: leaving `connected` clears both flights (R6.1).
+    if (!disposed) interaction?.setConnected(state.kind === 'connected');
     publish();
   }
 
@@ -343,6 +373,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       }
       case 'closePeer':
         if (peer !== null && peer.session.matchId === effect.matchId) closeActivePeer();
+        if (interactionMatchId === effect.matchId) disposeInteraction();
         return;
       case 'attachMedia': {
         const m = state.match;
@@ -392,9 +423,44 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     return m !== null && m.matchId === spec.matchId && m.gen === spec.gen && m.peerGen === spec.gen;
   }
 
+  /** Returns the interaction session of `matchId`, replacing the one of another Match (R6.2). */
+  function interactionFor(matchId: string): InteractionSession {
+    if (interaction !== null && interactionMatchId === matchId) return interaction;
+    disposeInteraction();
+    const created = createInteractionSession({
+      matchId,
+      timers,
+      onChange: (_snapshot, cause) => {
+        if (disposed || interaction !== created) return;
+        if (cause !== undefined) {
+          announcement = { id: ++announcementId, text: INTERACTION_ANNOUNCEMENTS[cause], politeness: 'polite' };
+        }
+        // Inside a drain, `dispatch` publishes once after the last effect.
+        if (!draining) publish();
+      },
+    });
+    interaction = created;
+    interactionMatchId = matchId;
+    return created;
+  }
+
+  function disposeInteraction(): void {
+    const current = interaction;
+    if (current === null) return;
+    interaction = null;
+    interactionMatchId = null;
+    current.dispose();
+  }
+
   function openPeer(spec: PeerSessionSpec): void {
     const token = ++peerToken;
     const isCurrent = (): boolean => !disposed && peer !== null && peer.token === token;
+    const matchInteraction = interactionFor(spec.matchId);
+    // The Offerer reports its channel synchronously inside `createPeer`, before `peer` is
+    // assigned and while `isCurrent()` is still false. Such a channel is held here, tied to
+    // this `token`, and attached right after `peer` is assigned.
+    let creating = true;
+    let earlyChannel: RTCDataChannel | null = null;
     let session: PeerSession;
     try {
       session = createPeer({
@@ -417,8 +483,23 @@ export function createChatController(options: ChatControllerOptions): ChatContro
           if (!isCurrent()) return;
           setRemoteStream(remoteStreamFor(track, streams));
         },
+        onDataChannel: (channel) => {
+          if (creating && token === peerToken && !disposed) {
+            if (earlyChannel !== null && earlyChannel !== channel) closeDataChannel(earlyChannel);
+            earlyChannel = channel;
+            return;
+          }
+          if (!isCurrent()) {
+            closeDataChannel(channel);
+            return;
+          }
+          matchInteraction.attach(channel);
+        },
       });
     } catch {
+      creating = false;
+      if (earlyChannel !== null) closeDataChannel(earlyChannel);
+      earlyChannel = null;
       // WebRTC unavailable or the configuration was refused: the machine ends the Match.
       queue.push({
         type: 'peer',
@@ -428,7 +509,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       });
       return;
     }
+    creating = false;
     peer = { token, session };
+    const buffered: RTCDataChannel | null = earlyChannel;
+    earlyChannel = null;
+    if (buffered !== null) {
+      if (isCurrent()) matchInteraction.attach(buffered);
+      else closeDataChannel(buffered);
+    } else if (spec.role === 'offerer' || !dataChannelSupported()) {
+      // The Offerer reports its channel during `createPeer`; none means it is missing or
+      // was refused. Video chat continues without the Interaction_Channel (R7.5).
+      matchInteraction.attach(null);
+    }
     void session.start().catch(() => undefined);
   }
 
@@ -448,6 +540,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     if (active === null) return;
     peer = null;
     media.detach(active.session.matchId);
+    // Remove the channel handlers and close the channel before the connection (R1.4, R1.5).
+    interaction?.detach();
     try {
       active.session.close();
     } finally {
@@ -579,10 +673,15 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     setMuted: (muted) => media.setMuted(muted),
     setCameraOff: (cameraOff) => media.setCameraOff(cameraOff),
     retryMic: () => media.retryMic(),
+    // Interaction traffic uses only the Interaction_Channel, never signaling or HTTP (R1.6).
+    throwFireball() {
+      if (!disposed) interaction?.throwFireball();
+    },
     dispose() {
       if (disposed) return;
       // Release the peer while listeners can still see the Remote_Video cleared.
       closeActivePeer();
+      disposeInteraction();
       disposed = true;
       queue.length = 0;
       for (const name of [...timerHandles.keys()]) cancelTimer(name);
@@ -596,6 +695,23 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       streamListeners.clear();
     },
   };
+}
+
+function closeDataChannel(channel: RTCDataChannel): void {
+  try {
+    channel.close();
+  } catch {
+    // Already closed.
+  }
+}
+
+/**
+ * False only when the browser's RTCPeerConnection exists and lacks `createDataChannel`.
+ * Without a global class (injected test doubles) the Answerer waits for the channel.
+ */
+function dataChannelSupported(): boolean {
+  if (typeof RTCPeerConnection !== 'function') return true;
+  return typeof (RTCPeerConnection.prototype as Partial<RTCPeerConnection>).createDataChannel === 'function';
 }
 
 function defaultSignaling(options: Pick<SignalingClientOptions, 'onMessage' | 'onStatus'>): SignalingClient {

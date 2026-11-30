@@ -6,6 +6,7 @@
  */
 import type { ReportReason } from '@josschat/shared';
 import type { ChatStateKind } from '../../engines/rtc/chatMachine';
+import type { InteractionSnapshot } from '../../engines/rtc/interaction';
 import type { MediaBoundarySnapshot, MicError } from '../../engines/rtc/mediaBoundary';
 
 /** Human-readable label for every Report_Reason in `REPORT_REASONS`. */
@@ -116,6 +117,24 @@ export const GUEST_REMOTE_PLACEHOLDER = 'Sign in to meet people';
 
 /** Session read failed at `/` (M2.5 R1.8). */
 export const SESSION_UNAVAILABLE_NOTICE = 'Sign-in status unavailable';
+
+/** Cross-screen interaction texts (M3.1 R3.3, R7.2, R7.3, R7.5). */
+export const THROW_FIREBALL_LABEL = 'Throw Fireball';
+export const INTERACTION_UNAVAILABLE = 'Interaction unavailable';
+export const INTERACTION_NEEDS_PARTNER = 'Available while you are connected to a partner';
+export const FIREBALL_SEND_FAILED = 'Fireball could not be sent';
+
+/**
+ * Hint line under the Throw Fireball button. Outside `connected` it names
+ * the precondition; while connected it reports a failed send or an
+ * unavailable channel, and is null when a throw can be sent.
+ */
+export function describeThrowHint(kind: ChatStateKind, interaction: InteractionSnapshot): string | null {
+  if (kind !== 'connected') return INTERACTION_NEEDS_PARTNER;
+  if (interaction.sendFailed) return FIREBALL_SEND_FAILED;
+  if (!interaction.available) return INTERACTION_UNAVAILABLE;
+  return null;
+}
 
 /** `m:ss` search time for the searching Chat_State (R6.8). */
 export function formatElapsed(ms: number): string {

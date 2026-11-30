@@ -18,7 +18,7 @@
 <script lang="ts">
   import { tick, untrack, type Snippet } from 'svelte';
   import type { CameraError, CameraState } from '../../engines/camera/cameraController';
-  import type { ChatController, ChatUiState } from '../../engines/rtc/chatController';
+  import { IDLE_INTERACTION, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
   import type { RenderErrorReason } from '../../engines/render/webgl';
   import BrandHeader from '../../shared/components/BrandHeader.svelte';
   import type { AuthClient } from '../auth/authClient';
@@ -42,6 +42,7 @@
     describeMic,
     describeMicError,
     describeOutgoingVideo,
+    describeThrowHint,
     formatElapsed,
     GUEST_REMOTE_PLACEHOLDER,
     GUEST_STATUS_LABEL,
@@ -49,7 +50,9 @@
     remotePlaceholder,
     SIGN_OUT_FAILED,
     SIGNED_OUT_MESSAGE,
+    THROW_FIREBALL_LABEL,
   } from './chatText';
+  import FireballFlight from './FireballFlight.svelte';
   import {
     createGuestPlayground,
     createLobbySession,
@@ -170,6 +173,7 @@
         matchId: null,
       },
       announcement: null,
+      interaction: IDLE_INTERACTION,
     };
   }
 
@@ -208,6 +212,10 @@
   let canvasGeneration = $state(0);
   let videoEl = $state<HTMLVideoElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
+  // Cross_Screen_Animation anchors (M3.1 R5.1): layout boxes only, never media.
+  let stageEl = $state<HTMLElement | null>(null);
+  let remoteCellEl = $state<HTMLElement | null>(null);
+  let localCellEl = $state<HTMLElement | null>(null);
 
   let signedOut = $state(false);
   let signingOut = $state(false);
@@ -234,6 +242,13 @@
   const micError = $derived(describeMicError(ui.media));
   const canRetryMic = $derived(ui.media.active && micError !== null);
   const effectActive = $derived(loop.activeEffect !== 'none');
+  const throwHint = $derived(describeThrowHint(ui.kind, ui.interaction));
+
+  /** Ignored while aria-disabled; the Home_Effect is left unchanged (M3.1 R3.3, R3.6). */
+  function throwFireball(): void {
+    if (!ui.interaction.available) return;
+    lobby.controller?.throwFireball();
+  }
   const renderAvailability = $derived<RenderAvailability>(
     renderRecovering ? 'recovering' : renderError !== null ? 'failed' : 'ok',
   );
@@ -425,8 +440,8 @@
     </p>
     <p class="visually-hidden" role="alert" aria-atomic="true" data-testid="chat-announcer-assertive">{assertiveText}</p>
 
-    <div class="stage">
-      <div class="cell">
+    <div class="stage" bind:this={stageEl}>
+      <div class="cell" bind:this={remoteCellEl}>
         <RemoteVideo
           controller={remoteSource}
           {connected}
@@ -434,7 +449,7 @@
         />
       </div>
 
-      <section class="cell local" aria-label="Your camera preview">
+      <section class="cell local" aria-label="Your camera preview" bind:this={localCellEl}>
         <!-- Composite_Canvas drawn unmirrored and sent unmirrored; mirrored for this preview by CSS only (R4.8). -->
         {#key canvasGeneration}
           <canvas
@@ -494,6 +509,22 @@
           {/if}
         </div>
       </section>
+
+      <!--
+        Cross_Screen_Animation (M3.1 R5.1, R5.3): drawn above the stage, outside
+        the Composite_Canvas and the mirrored preview, so the outgoing track never
+        carries it. Each flight id mounts a new instance; null unmounts it (R6.1).
+      -->
+      {#key ui.interaction.outgoing}
+        {#if ui.interaction.outgoing !== null && stageEl !== null && localCellEl !== null && remoteCellEl !== null}
+          <FireballFlight direction="outgoing" from={localCellEl} to={remoteCellEl} stage={stageEl} />
+        {/if}
+      {/key}
+      {#key ui.interaction.incoming}
+        {#if ui.interaction.incoming !== null && stageEl !== null && localCellEl !== null && remoteCellEl !== null}
+          <FireballFlight direction="incoming" from={remoteCellEl} to={localCellEl} stage={stageEl} />
+        {/if}
+      {/key}
     </div>
 
     <div class="dock">
@@ -591,6 +622,22 @@
               onactivate={activateFallback}
             />
           {/if}
+
+          <!-- Tester-only Cross-screen block (M3.1 R3.1 to R3.3, R7.2). Stays in the tab order when unavailable. -->
+          {#if !guest}
+            <section class="group" aria-labelledby="cross-screen-heading">
+              <h3 id="cross-screen-heading">Cross-screen <span class="tag">testing</span></h3>
+              <button
+                type="button"
+                aria-disabled={!ui.interaction.available}
+                aria-describedby="throw-hint"
+                onclick={throwFireball}
+              >
+                {THROW_FIREBALL_LABEL}
+              </button>
+              <p class="hint" id="throw-hint" data-testid="throw-hint">{throwHint ?? ''}</p>
+            </section>
+          {/if}
         </section>
       </section>
     {/if}
@@ -625,6 +672,8 @@
 
   /* Portrait: Remote_Panel on top, Local_Panel below, 50:50. */
   .stage {
+    /* Positioned so the FireballFlight overlay is placed against it (M3.1 R5.1). */
+    position: relative;
     grid-area: stage;
     min-height: 0;
     display: grid;

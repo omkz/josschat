@@ -151,7 +151,36 @@ function mockTimers() {
   };
 }
 
-function setup(fetchImpl?: FetchLike) {
+/** MOCK RTCDataChannel: starts `connecting`; the test fires `open`. */
+class MockDataChannel {
+  readyState: RTCDataChannelState = 'connecting';
+  bufferedAmount = 0;
+  bufferedAmountLowThreshold = 0;
+  closeCalls = 0;
+  readonly listeners = new Map<string, Set<(event: Event) => void>>();
+  addEventListener(type: string, listener: (event: Event) => void) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(listener);
+  }
+  removeEventListener(type: string, listener: (event: Event) => void) {
+    this.listeners.get(type)?.delete(listener);
+  }
+  send() {}
+  close() {
+    this.closeCalls += 1;
+    this.readyState = 'closed';
+  }
+  open() {
+    this.readyState = 'open';
+    for (const listener of [...(this.listeners.get('open') ?? [])]) listener({} as Event);
+  }
+  asChannel(): RTCDataChannel {
+    return this as unknown as RTCDataChannel;
+  }
+}
+
+/** `channelOnCreate` lets a mock session report its channel synchronously inside `createPeer`, as the Offerer does. */
+function setup(fetchImpl?: FetchLike, channelOnCreate?: () => MockDataChannel) {
   const log: string[] = [];
   const router = createSignalRouter();
   const sessions: MockPeerSession[] = [];
@@ -170,6 +199,7 @@ function setup(fetchImpl?: FetchLike) {
     createPeer: (options) => {
       const session = new MockPeerSession(options, log);
       sessions.push(session);
+      if (channelOnCreate !== undefined) options.onDataChannel?.(channelOnCreate().asChannel());
       return session;
     },
   });
@@ -260,6 +290,38 @@ describe('chatController', () => {
     expect(controller.snapshot.inMatch).toBe(true);
   });
 
+  it('attaches the Offerer channel reported during createPeer and closes a stale peer channel (R1.1, R1.4, R4.4)', () => {
+    const channels: MockDataChannel[] = [];
+    const { controller, signaling, sessions } = setup(undefined, () => {
+      const channel = new MockDataChannel();
+      channels.push(channel);
+      return channel;
+    });
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    const first = nth(sessions, 0);
+    first.emitState({ kind: 'connected' });
+    expect(controller.snapshot.interaction.available).toBe(false);
+    nth(channels, 0).open();
+    expect(controller.snapshot.interaction.available).toBe(true);
+    expect(nth(channels, 0).closeCalls).toBe(0);
+
+    // The first peer is replaced; a late channel from it must not reach the new session.
+    signaling.receive({ v, type: 'partner-left', matchId: MATCH_A });
+    signaling.receive(matched(MATCH_B));
+    const second = nth(sessions, 1);
+    second.emitState({ kind: 'connected' });
+    nth(channels, 1).open();
+    expect(controller.snapshot.interaction.available).toBe(true);
+
+    const stale = new MockDataChannel();
+    first.options.onDataChannel?.(stale.asChannel());
+    expect(stale.closeCalls).toBe(1);
+    expect(stale.listeners.size).toBe(0);
+    expect(nth(channels, 1).closeCalls).toBe(0);
+    expect(controller.snapshot.interaction.available).toBe(true);
+  });
+
   it('publishes plain UI state only when it changes', () => {
     const { controller, signaling, sessions } = setup();
     const published: unknown[] = [];
@@ -278,6 +340,7 @@ describe('chatController', () => {
         'announcement',
         'controls',
         'inMatch',
+        'interaction',
         'kind',
         'label',
         'media',

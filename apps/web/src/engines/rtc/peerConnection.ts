@@ -19,7 +19,7 @@
  * Media tracks are owned by `mediaBoundary`: the session attaches the given tracks to its
  * transceivers and exposes the senders for `replaceTrack`, but never stops tracks itself.
  */
-import { ICE_RESTART_GRACE_MS, PROTOCOL_VERSION } from '@josschat/shared';
+import { ICE_RESTART_GRACE_MS, INTERACTION_CHANNEL_LABEL, PROTOCOL_VERSION } from '@josschat/shared';
 import type { ClientMessage, IceCandidate, IceConfig, Role } from '@josschat/shared';
 import type { InboundSignal, SignalRouter, SignalTarget } from './signalRouter';
 
@@ -30,6 +30,10 @@ export interface PeerConnectionLike {
   onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null;
   oniceconnectionstatechange: ((event: Event) => void) | null;
   ontrack: ((event: RTCTrackEvent) => void) | null;
+  /** Answerer: receives the Offerer's Interaction_Channel. Optional for test doubles. */
+  ondatachannel?: ((event: RTCDataChannelEvent) => void) | null;
+  /** Missing means RTCDataChannel is unsupported; video chat continues without it (R7.5). */
+  createDataChannel?(label: string, init: RTCDataChannelInit): RTCDataChannel;
   addTransceiver(trackOrKind: MediaStreamTrack | 'audio' | 'video', init: RTCRtpTransceiverInit): {
     readonly sender: RTCRtpSender;
   };
@@ -108,6 +112,12 @@ export interface PeerSessionOptions {
   readonly send: (message: ClientMessage) => void;
   readonly onRemoteTrack?: (track: MediaStreamTrack, streams: readonly MediaStream[]) => void;
   readonly onStateChange?: (state: PeerSessionState) => void;
+  /**
+   * Receives the Interaction_Channel: the Offerer's own channel (synchronously, during
+   * `createPeerSession`) or the first matching channel the Answerer receives (R1.1-R1.3).
+   * Not called when the channel is unsupported or could not be created.
+   */
+  readonly onDataChannel?: (channel: RTCDataChannel) => void;
   /** Defaults to the global `RTCPeerConnection`. */
   readonly RTCPeerConnection?: PeerConnectionConstructor;
   /** Defaults to the global timer functions. */
@@ -171,6 +181,14 @@ function toWireCandidate(candidate: RTCIceCandidate): IceCandidate {
   };
 }
 
+function closeChannel(channel: RTCDataChannel): void {
+  try {
+    channel.close();
+  } catch {
+    // Already closed; nothing to release.
+  }
+}
+
 interface SenderSlot {
   /** Real sender once bound (Offerer: at creation; Answerer: after the remote offer). */
   sender: RTCRtpSender | null;
@@ -228,6 +246,16 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
   if (role === 'offerer') {
     audioSlot.sender = pc.addTransceiver(options.micTrack ?? 'audio', { direction: 'sendrecv' }).sender;
     videoSlot.sender = pc.addTransceiver(options.videoTrack ?? 'video', { direction: 'sendrecv' }).sender;
+    // The Interaction_Channel is created before the first offer so that offer negotiates
+    // it (R1.1). A missing or throwing createDataChannel leaves video chat unaffected (R7.5).
+    if (typeof pc.createDataChannel === 'function') {
+      try {
+        const channel = pc.createDataChannel(INTERACTION_CHANNEL_LABEL, { ordered: true });
+        options.onDataChannel?.(channel);
+      } catch {
+        // Unsupported or refused: the call continues without the Interaction_Channel.
+      }
+    }
   }
   const audioSender = senderHandle(audioSlot);
   const videoSender = senderHandle(videoSlot);
@@ -347,6 +375,19 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
     if (closed) return;
     options.onRemoteTrack?.(event.track, event.streams);
   };
+  if (role === 'answerer') {
+    // Only the first channel with the expected label is passed on; any other is closed (R1.3).
+    let channelAccepted = false;
+    pc.ondatachannel = (event) => {
+      const channel = event.channel;
+      if (closed || channelAccepted || channel.label !== INTERACTION_CHANNEL_LABEL) {
+        closeChannel(channel);
+        return;
+      }
+      channelAccepted = true;
+      options.onDataChannel?.(channel);
+    };
+  }
 
   function applyCandidate(message: Extract<InboundSignal, { type: 'ice' }>, token: SignalTarget): void {
     if (!isCurrent(token)) return;
@@ -472,6 +513,7 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
       pc.onicecandidate = null;
       pc.oniceconnectionstatechange = null;
       pc.ontrack = null;
+      pc.ondatachannel = null;
       try {
         pc.close();
       } catch {
