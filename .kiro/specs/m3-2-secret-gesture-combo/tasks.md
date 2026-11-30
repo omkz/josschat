@@ -8,9 +8,8 @@ Five groups, following the design's Task Grouping: reducer and engine gating, th
 
 - [x] 1. Reducer and engine gating
   - [x] 1.1 Add the combo timing profile to the Fireball reducer
-    - In `engines/effects/fireball.ts`: add `FireballTiming`, `M1_FIREBALL_TIMING`, the provisional `COMBO` constants and `COMBO_FIREBALL_TIMING`; add a `timing` parameter (default `M1_FIREBALL_TIMING`) to `reduceFireball` and `findFireballTransition`; make `cooldownElapsed` read `timing.cooldownMs`
-    - Add the rows `summoned.timeout`, `charging.timeout` and `charging.release.early` (before `charging.release.gesture`) with gesture-only guards, as in the design table
-    - Deadline first: when `summonTimeoutMs` or `chargeTimeoutMs` is finite, apply an expired timeout before evaluating any other action, so a gesture event arriving after the 2000 ms or 4000 ms deadline resets the combo and does not advance it (a late Fist does not start charging, a late Open_Palm does not release). Under `M1_FIREBALL_TIMING` no new path can apply
+    - In `engines/effects/fireball.ts`: add `FireballTiming { cooldownMs }`, `M1_FIREBALL_TIMING`, the provisional `COMBO.COOLDOWN_MS` (1500 ms from the release) and `COMBO_FIREBALL_TIMING`; add a `timing` parameter (default `M1_FIREBALL_TIMING`) to `reduceFireball` and `findFireballTransition`; make `cooldownElapsed` read `timing.cooldownMs`
+    - No new table rows: Gesture_Mode keeps the M1 gesture timing (no step timeouts, no minimum charge). Revised after manual testing; the earlier `summoned.timeout`, `charging.timeout`, `charging.release.early` rows and the deadline-first rule were removed
     - `FireballContext` stays unchanged
     - _Requirements: 2.3, 2.4, 5.2, 5.3, 5.4, 5.7, 5.8_
   - [x] 1.2 Gate poses and visuals for the `gesture` effect
@@ -19,8 +18,7 @@ Five groups, following the design's Task Grouping: reducer and engine gating, th
     - `engines/render/effects/fireballMotion.ts`: `fireballVisualEnabled` true for `spell` or `gesture`; `engines/render/effects/ghostLogic.ts`: `ghostTransitionTarget` true for `ghost` or `gesture`. The Shield visual is unchanged
     - _Requirements: 1.2, 1.3, 1.7, 2.6_
   - [x] 1.3 Add combo timing tests to `engines/effects/fireball.test.ts`
-    - Full combo yields exactly one `charging.release.gesture`; release before 400 ms resets; summon timeout at 2000 ms; charge timeout at 4000 ms; new summon rejected until 1500 ms after the release; M1 timing never applies the new rows
-    - Deadline-first regressions: a Fist start delivered after 2000 ms with no tick in between resets to idle and does not enter `charging`; an Open_Palm start delivered after 4000 ms with no tick in between resets to idle and does not enter `released`
+    - Full combo yields exactly one `charging.release.gesture`; a quick Fist → Open_Palm under 400 ms still releases; no step timeout; new summon rejected until 1500 ms after the release; M1 timing unchanged
     - Run `engines/effects/fireball.test.ts` and the unchanged `engines/effects/fireball.property.test.ts`
     - _Requirements: 2.3, 2.4, 5.2, 5.3, 5.4, 5.8, 8.1, 8.2_
 
@@ -83,7 +81,7 @@ Five groups, following the design's Task Grouping: reducer and engine gating, th
 
 - [x] 5. Docs and final checkpoint
   - [x] 5.1 Create `docs/m3-2-manual-verification.md`
-    - Manual procedure for desktop Chrome (primary) and Android Chrome (best effort): Gesture_Mode default, full combo in a Match, early release, both timeouts, cooldown, Victory toggle and mid-combo ignore, Face_Model lazy load, tracking switch defaults and off state, unavailable message, Guest local release
+    - Manual procedure for desktop Chrome (primary) and Android Chrome (best effort): Gesture_Mode default, full combo in a Match, quick release, long summon, long charge, cooldown, Victory toggle and mid-combo ignore, Face_Model lazy load, tracking switch defaults and off state, unavailable message, Guest local release
     - Every result row "pending"
     - _Requirements: 8.4_
   - [x] 5.2 Update `docs/m3-1-manual-verification.md` only with reported results
@@ -97,7 +95,7 @@ Five groups, following the design's Task Grouping: reducer and engine gating, th
 ## Notes
 
 - No optional tasks and no new property-based tests (Requirement 8.2). The existing property tests must pass unchanged.
-- The deadline-first rule (1.1) and the single load gate (3.2) are the user's two implementation safeguards; their regression tests sit in 1.3 and 3.3.
+- The single load gate (3.2) is the user's implementation safeguard; its regression tests sit in 3.3. The earlier deadline-first rule (1.1) was removed together with the step timeouts.
 - Real-device results are never invented; manual rows stay "pending" until reported.
 
 ## Task Dependency Graph

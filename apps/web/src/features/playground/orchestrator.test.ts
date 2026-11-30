@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GestureEvent, GestureStepResult } from "../../engines/gestures/gestureEngine";
-import { COMBO, createFireballContext, FIREBALL, reduceFireball } from "../../engines/effects/fireball";
+import { createFireballContext, FIREBALL, reduceFireball } from "../../engines/effects/fireball";
 import { GHOST } from "../../engines/effects/ghost";
 import { createShieldContext, reduceShield } from "../../engines/effects/shield";
 import { GESTURE } from "../../engines/gestures/constants";
@@ -1252,8 +1252,6 @@ describe("Gesture_Mode (M3.2)", () => {
   };
   /** Frames until the Gesture_Engine reports a hand gone for longer than the loss grace. */
   const LOSS_FRAMES = Math.ceil(GESTURE.LOSS_GRACE_MS / 33) + 3;
-  /** Fist held past the Minimum_Charge before the release palm can start. */
-  const CHARGE_FRAMES = Math.ceil(COMBO.MIN_CHARGE_MS / 33) + 2;
 
   async function performCombo(sent: boolean) {
     let hands: ScriptedHand[] = [];
@@ -1265,7 +1263,7 @@ describe("Gesture_Mode (M3.2)", () => {
     hold(s);
     expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "summoned", lockedHandId: 1 });
     hands = [{ handId: 1, points: handPoints(FIST) }];
-    hold(s, CHARGE_FRAMES);
+    hold(s);
     expect(s.orchestrator.getEffects().fireball.state).toBe("charging");
     hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
     for (let i = 0; i < HOLD_FRAMES && s.orchestrator.getEffects().fireball.state !== "released"; i++) s.frame();

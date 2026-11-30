@@ -4,7 +4,7 @@
 
 M3.2 adds a `gesture` Home_Effect (Gesture_Mode) that runs the Fireball_Combo and the Ghost_Toggle on one hand-tracking pipeline. It is built from parts that already exist:
 
-- The M1 Fireball reducer (`engines/effects/fireball.ts`) gains an optional timing profile. With the default M1 profile it behaves exactly as today; with the combo profile it adds the step timeouts, the Minimum_Charge and the Combo_Cooldown. This reducer, run with the combo profile, is the Combo_Recognizer.
+- The M1 Fireball reducer (`engines/effects/fireball.ts`) gains an optional timing profile. With the default M1 profile it behaves exactly as today; the combo profile differs only in the Combo_Cooldown and otherwise keeps the M1 gesture timing (no step timeouts, no minimum charge). This reducer, run with the combo profile, is the Combo_Recognizer.
 - The playground orchestrator (`features/playground/orchestrator.ts`) routes Gesture_Mode events, decides which models are loaded and which run inference, calls a release hook on a Combo_Release, and hides the in-canvas projectile only when the hook reports a sent throw.
 - `throwFireball()` returns `boolean` instead of `void`.
 - The Home_View gets a Gesture_Tracking_Setting switch whose default depends on `(pointer: coarse)`.
@@ -56,37 +56,20 @@ The orchestrator derives two model lists from closure state: `trackingEnabled`, 
 
 ```ts
 export interface FireballTiming {
-  readonly summonTimeoutMs: number;   // M1: Infinity
-  readonly chargeTimeoutMs: number;   // M1: Infinity
-  readonly minChargeMs: number;       // M1: 0 (guard disabled)
   readonly cooldownMs: number;        // M1: FIREBALL.COOLDOWN_MS (500)
 }
 export const COMBO = {                // PROVISIONAL, tuned on real devices
-  SUMMON_TIMEOUT_MS: 2000,
-  CHARGE_TIMEOUT_MS: 4000,
-  MIN_CHARGE_MS: 400,
   COOLDOWN_MS: 1500,                  // measured from the Combo_Release
 } as const;
 export const COMBO_FIREBALL_TIMING: FireballTiming = {
-  summonTimeoutMs: COMBO.SUMMON_TIMEOUT_MS,
-  chargeTimeoutMs: COMBO.CHARGE_TIMEOUT_MS,
-  minChargeMs: COMBO.MIN_CHARGE_MS,
   // released lasts FLIGHT_DURATION_MS, then cooldown: 600 + 900 = 1500 ms after release.
   cooldownMs: COMBO.COOLDOWN_MS - FIREBALL.FLIGHT_DURATION_MS,
 };
 ```
 
-New table rows. All of them use gesture-only guards, so Manual_Sequences and takeovers are unaffected:
+The transition table is the unchanged M1 table. `cooldownElapsed` reads `timing.cooldownMs`, which is the only difference between the two profiles, so the M1 reference-model property test (`fireball.property.test.ts`) and the example tests pass unchanged (Requirement 8.2). `FireballContext` keeps its four fields.
 
-| id | from | trigger | guard | to |
-|---|---|---|---|---|
-| `summoned.timeout` | summoned | tick | `gesture` and `now − enteredAt ≥ summonTimeoutMs` | idle (clear) |
-| `charging.timeout` | charging | tick | `gesture` and `now − enteredAt ≥ chargeTimeoutMs` | idle (clear) |
-| `charging.release.early` (placed before `charging.release.gesture`) | charging | `gesture.openPalm.start` | `lockedHand` and `minChargeMs > 0` and `now − enteredAt < minChargeMs` | idle (clear) |
-
-Deadline first: with finite timeouts, `reduceFireball` applies an expired `summoned.timeout` / `charging.timeout` before evaluating any other action, so a late Fist or Open_Palm resets the combo and never advances it.
-
-`cooldownElapsed` reads `timing.cooldownMs`. Under `M1_FIREBALL_TIMING` none of the new guards can pass, so the M1 reference-model property test (`fireball.property.test.ts`) and the example tests pass unchanged (Requirement 8.2). `enteredAt` already marks the summon and charge times, so the timeouts and the Minimum_Charge need no new context fields. `FireballContext` keeps its four fields.
+Revision: an earlier version of this design added `summoned.timeout` (2000 ms), `charging.timeout` (4000 ms) and `charging.release.early` (400 ms Minimum_Charge) rows with a deadline-first rule. Manual testing showed the full combo failing in Gesture_Mode while the same sequence worked in Spell. After an uncommitted diagnostic that raised both timeouts to 5000 ms, these rows were removed and Gesture_Mode now uses the M1 gesture timing apart from the cooldown.
 
 ### Release path
 
@@ -122,7 +105,7 @@ Files to modify (all under `apps/web/src` unless noted):
 
 | File | Change |
 |---|---|
-| `engines/effects/fireball.ts` | `FireballTiming`, `M1_FIREBALL_TIMING`, `COMBO`, `COMBO_FIREBALL_TIMING`, the three rows above, a `timing` parameter on `reduceFireball` / `findFireballTransition` |
+| `engines/effects/fireball.ts` | `FireballTiming` (cooldown only), `M1_FIREBALL_TIMING`, `COMBO`, `COMBO_FIREBALL_TIMING`, a `timing` parameter on `reduceFireball` / `findFireballTransition` |
 | `engines/gestures/gestureEngine.ts` | `activeEffect` accepts `"gesture"`; `EFFECT_POSES.gesture = {openPalm, fist, victory}`; `summonPossible` for `spell` or `gesture` |
 | `engines/render/effectVisual.ts` | `RenderEffectId` adds `"gesture"` |
 | `engines/render/effects/fireballMotion.ts`, `ghostLogic.ts` | `fireballVisualEnabled` true for `spell` or `gesture`; `ghostTransitionTarget` true for `ghost` or `gesture`. The Shield visual is unchanged |
@@ -173,11 +156,10 @@ Property-based tests do not fit this feature's new logic: it is a few timed tran
 
 - `engines/effects/fireball.test.ts` (combo timing):
   - a full combo produces exactly one `charging.release.gesture`;
-  - a release before 400 ms resets;
-  - a summon timeout at 2000 ms;
-  - a charge timeout at 4000 ms;
+  - a quick Fist then Open_Palm under 400 ms still releases;
+  - no step timeout: a long summon and a long charge still release;
   - a new summon is rejected until 1500 ms after the release;
-  - M1 timing never applies the new rows.
+  - M1 timing is unchanged.
 - `engines/rtc/interaction.test.ts` and `chatController.test.ts`: `throwFireball` returns true on a send; it returns false when unavailable, while an Outgoing_Throw plays, on a send error and after dispose.
 - `features/playground/orchestrator.test.ts`:
   - a combo calls `combo.release` once;
@@ -196,7 +178,7 @@ Full verification runs once at the final checkpoint: the Vitest suites of `apps/
 
 ## Task Grouping
 
-1. **Reducer and engine gating**: combo timing profile and rows in `fireball.ts`, the `gesture` effect in `gestureEngine.ts`, `effectVisual.ts`, `fireballMotion.ts` and `ghostLogic.ts`, plus the reducer tests.
+1. **Reducer and engine gating**: combo timing profile (cooldown only) in `fireball.ts`, the `gesture` effect in `gestureEngine.ts`, `effectVisual.ts`, `fireballMotion.ts` and `ghostLogic.ts`, plus the reducer tests.
 2. **Send result**: `throwFireball(): boolean` in `interaction.ts` and `chatController.ts`, plus tests. The Throw_Button is unchanged.
 3. **Orchestrator Gesture_Mode**: routing options, release hook and projectile suppression, Face_Model warm/inference lists, `setTrackingEnabled`, `resetCombo`, reset paths and the stale-load guard, plus orchestrator tests.
 4. **Home wiring and setting**: `effects.ts`, `fallbackAvailability.ts`, the session factories, `lobbySession.ts`, `trackingPreference.ts`, `HomeView.svelte` (switch, unavailable text, match-change reset, Gesture_Mode default) and `chatText.ts`, plus the render-test updates.

@@ -9,9 +9,11 @@ switch. The M3.1 cross-screen procedure is in
 
 ## Status
 
-**Manual checks: not run.** Every row in the manual results record is
-"pending". This document claims nothing about gesture behavior on a real
-device or browser until a row is filled in from a real run.
+**Manual checks for the current build: one partial observation, no row
+passed.** Every row in the manual results record is "pending". The only
+report for the current build is under "Observations for the current build";
+it does not cover a full check. Observations reported against an earlier
+build are kept separately under "Observations against the previous timing".
 
 Rules for this record:
 
@@ -28,41 +30,85 @@ Rules for this record:
   SDP, ICE candidates or Interaction_Channel message contents into this
   document.
 
-## Provisional timing constants
+## Timing
 
-These values are accepted for implementation and are to be tuned during
-manual testing. Record any value that feels wrong in the Notes column of
-the relevant row, with what felt wrong.
+Gesture_Mode uses the M1 Spell gesture timing: no step timeouts and no
+minimum charge time. Gesture thresholds, hysteresis, hand locking and
+hand-loss cancellation are the same as in Spell. The only Gesture_Mode
+timing rule is the provisional Combo_Cooldown below. Record a value that
+feels wrong in the Notes column of the relevant row.
 
 | Constant | Value |
 | --- | --- |
-| Combo_Timeout, summon → Fist | 2000 ms |
-| Combo_Timeout, Fist → release | 4000 ms |
-| Minimum_Charge, Fist → accepted release | 400 ms |
-| Combo_Cooldown after a Combo_Release | 1500 ms |
+| Combo_Cooldown after a Combo_Release | 1500 ms (600 ms flight + 900 ms cooldown) |
+
+Change and reason: the first build used a summon → Fist timeout of 2000 ms,
+a Fist → release timeout of 4000 ms and a minimum charge of 400 ms. In
+manual testing the full combo failed in Gesture_Mode while the same
+sequence worked in Spell (see below). An uncommitted diagnostic raised both
+timeouts to 5000 ms; it was replaced by removing the timeouts and the
+minimum charge entirely.
+
+## Observations against the previous timing
+
+Reported by the user from a manual run of the earlier build (2000/4000 ms
+timeouts, 400 ms minimum charge). These are observations against the old
+timing, not results for the current build, and do not fill any row of the
+results record. Device and browser details were not recorded.
+
+- Ghost toggle with the Victory_Gesture in Gesture_Mode worked.
+- Fireball summon in Gesture_Mode worked, but the full combo
+  (summon → Fist → Open_Palm release) failed.
+- The same sequence worked in Spell.
+
+## Observations for the current build
+
+Reported by the user from a manual browser run of the current build (M1
+gesture timing with only the 1500 ms Combo_Cooldown, and the HomeView
+combo-reset fix below): "Manual browser testing confirms that the Fireball
+combo now works". The full Open_Palm → Fist → Open_Palm combo released a
+Fireball in Gesture_Mode.
+
+Not reported: device, browser and browser version, date, whether the run
+was inside a Match with a partner, and anything about the receiver side.
+G02 requires a Match and delivery to B, so this is recorded as a partial
+observation in the G02 Notes and G02 stays "pending". No other check was
+reported.
+
+Fix in this build: the summon or charge disappearing after about 1–2 s was
+caused by the HomeView Combo_Reset effect running on every chat controller
+publish, because it read fields of the `ui` object, which is a new object
+on each publish. The effect now depends only on the primitive `matchId` and
+`kind` values and resets the combo only when one of them changes. A
+regression test in `homeView.render.test.ts` covers a publish that keeps the
+Match and kind.
 
 ## Automated results
 
-Final checkpoint (task 5.3), run sequentially on the uncommitted working
-tree on top of commit `c84a76c`, Node.js v24.22.3, Linux. A Vite dev server
-was running at the same time; no other test, typecheck or build process was.
-These are automated results only. They say nothing about real cameras,
-devices or browsers.
+Final checkpoint (task 5.3), run on 2026-11-30 after the timing change and
+the HomeView combo-reset fix, sequentially (`pnpm test`, then
+`pnpm typecheck`, then `pnpm build`) on the uncommitted working tree on top
+of commit `0547fa2`, Node.js v24.22.3, Linux. The user's `pnpm dev` (Vite
+and `tsx watch`) was running idle at the same time; no other test,
+typecheck or build process was. These are automated results only. They say
+nothing about real cameras, devices or browsers.
 
 | Command | Result |
 | --- | --- |
-| `pnpm test`, `packages/shared` | passed: 4 files, 106 tests |
-| `pnpm test`, `apps/api` | passed: 29 files, 354 tests |
-| `pnpm test`, `apps/web` (first run) | failed: 62 of 63 files, 958 of 959 tests passed. `gestureEngine.property.test.ts` › "Property 2b: stepGestures hysteresis is bounded and independent per hand" hit the 5000 ms Vitest timeout (6584 ms) while `apps/web` and `apps/api` suites ran concurrently under `pnpm --recursive` |
-| `vitest run src/engines/gestures/gestureEngine.property.test.ts` (rerun, alone) | passed: 1 file, 3 tests, 1.26 s |
-| `pnpm --filter @josschat/web test` (rerun, alone) | passed: 63 files, 959 tests, 11.18 s |
+| `pnpm test`, `packages/shared` | passed: 4 files, 106 tests, 2.61 s |
+| `pnpm test`, `apps/api` | passed: 29 files, 354 tests, 36.32 s |
+| `pnpm test`, `apps/web` | passed: 63 files, 958 tests, 26.15 s |
 | `pnpm typecheck` | passed: `tsc` for `packages/shared` and `apps/api`; `svelte-check --fail-on-warnings` for `apps/web` found 0 errors and 0 warnings |
-| `pnpm build` (Vite build of `apps/web`) | passed, 309 modules; Vite warns that the main chunk is larger than 500 kB (`index-*.js` 880.59 kB, 245.67 kB gzip; M3.1 recorded 875.30 kB, 244.27 kB gzip). `vision_bundle-*.js` 154.07 kB (45.41 kB gzip), CSS 32.64 kB (5.82 kB gzip) |
+| `pnpm build` (Vite build of `apps/web`) | passed, 309 modules; Vite warns that the main chunk is larger than 500 kB (`index-*.js` 879.53 kB, 245.47 kB gzip; M3.1 recorded 875.30 kB, 244.27 kB gzip). `vision_bundle-*.js` 154.07 kB (45.41 kB gzip), CSS 32.64 kB (5.82 kB gzip) |
 
-The timed-out property test is unchanged by M3.2 and passes in about 1 s
-when the web suite runs without the API suite in parallel. Its test file and
-timeout were not changed. The timeout is an open issue for the root
-`pnpm test` script under CPU contention, not a passing result.
+The root `pnpm test` passed on the first run, so no package suite was
+rerun. The `apps/web` count dropped from 959 to 958 because the timing
+change removed the timeout, early-release and deadline-first tests and
+added the quick-release, no-timeout and HomeView regression tests. The
+earlier run had hit the 5000 ms Vitest timeout in
+`gestureEngine.property.test.ts` › "Property 2b" under concurrent package
+runs; it did not recur here, but it is not fixed and can recur under CPU
+contention.
 
 ## Setup
 
@@ -93,7 +139,7 @@ each held briefly so the Gesture_Engine registers it.
 
 1. Start on A and B and wait for the Match. Effect is Gestures on A.
 2. On A, show an open palm (summon visual appears), make a fist (charge
-   visual appears), hold at least 0.5 s, open the palm.
+   visual appears), open the palm.
 3. Expected on A: one Cross_Screen_Animation travels to the Remote_Panel; no
    second in-canvas projectile. Expected on B: one Fireball arrives on the
    Local_Panel as in M3.1, and B saw the summon and charge visuals on A's
@@ -102,24 +148,33 @@ each held briefly so the Gesture_Engine registers it.
 5. Hold up an open palm with the other hand during a combo. Expected: it
    does not affect the combo.
 
-### G03 Early release
+### G03 Quick release
 
-1. In a Match, summon, make a fist and open the palm within about 0.3 s.
-2. Expected: the summon and charge visuals disappear, nothing is sent and B
-   sees no Fireball.
+The earlier early-release check no longer applies: there is no minimum
+charge time.
 
-### G04 Summon timeout
+1. In a Match, summon, make a fist and open the palm as quickly as the
+   gestures register (well under 0.5 s on the fist).
+2. Expected: the release succeeds exactly as in G02: one Fireball is sent
+   and B sees it arrive.
 
-1. Summon and hold the open palm (or lower the hand slightly) without making
-   a fist for more than 2 s.
-2. Expected: the summon visual disappears after about 2 s and nothing is
-   sent. A fist made afterwards does not charge.
+### G04 Long summon (no timeout)
 
-### G05 Charge timeout
+The earlier summon-timeout check no longer applies.
 
-1. Summon, make a fist and keep the fist for more than 4 s.
-2. Expected: the charge visual disappears after about 4 s and nothing is
-   sent. Opening the palm afterwards does not release.
+1. Summon and hold the open palm for more than 5 s without making a fist,
+   then make a fist and open the palm.
+2. Expected: the summon visual stays until the fist, and the combo then
+   releases as in G02.
+
+### G05 Long charge (no timeout)
+
+The earlier charge-timeout check no longer applies.
+
+1. Summon, make a fist and keep the fist for more than 5 s, then open the
+   palm.
+2. Expected: the charge visual stays until the release, and the combo then
+   releases as in G02.
 
 ### G06 Cooldown
 
@@ -178,10 +233,10 @@ each held briefly so the Gesture_Engine registers it.
 | Check | Desktop Chrome (primary) | Android Chrome | Notes |
 | --- | --- | --- | --- |
 | G01 Gesture_Mode default and no instructions | pending | pending (best effort) | |
-| G02 Full combo in a Match | pending | pending (best effort) | |
-| G03 Early release | pending | pending (best effort) | |
-| G04 Summon timeout | pending | pending (best effort) | |
-| G05 Charge timeout | pending | pending (best effort) | |
+| G02 Full combo in a Match | pending | pending (best effort) | Partial observation, current build: user confirmed the local full combo releases a Fireball in Gesture_Mode. Match/partner side, receiver, device and browser not recorded. |
+| G03 Quick release | pending | pending (best effort) | |
+| G04 Long summon (no timeout) | pending | pending (best effort) | |
+| G05 Long charge (no timeout) | pending | pending (best effort) | |
 | G06 Cooldown | pending | pending (best effort) | |
 | G07 Victory toggle and mid-combo ignore | pending | pending (best effort) | |
 | G08 Face_Model lazy load | pending | pending (best effort) | |

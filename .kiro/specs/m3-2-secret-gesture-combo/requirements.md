@@ -22,9 +22,9 @@ M3.2 reuses all of the above. It adds no ML model, no second tracking pipeline a
 3. **Summon and charge visuals are transmitted.** The Summon_Visual and Charge_Visual are the existing M1 Fireball visuals in the Composite_Canvas, so the partner sees them on the caster's video. This reuses the existing render path and lets the partner see the attack building up. Keeping them off the transmitted stream would need a second local render layer, which M3.2 does not otherwise need. The cross-screen flight stays on the local overlay as in M3.1.
 4. **One flight per release.** `throwFireball()` (Interaction_Controller and its chat controller wrapper) reports whether the Fireball_Throw was sent. Only after a reported successful send is the M1 in-canvas projectile suppressed, so the M3.1 Cross_Screen_Animation is the only travelling Fireball. Otherwise the M1 in-canvas projectile plays as a local-only release. The Throw_Button keeps its M3.1 behavior.
 5. **Guests.** Guests get the full combo and Ghost toggle locally, with the local-only release and no network traffic.
-6. **Timing (accepted as provisional).** Summon-to-Fist timeout 2000 ms; Fist-to-release timeout 4000 ms; minimum charge 400 ms; Combo_Cooldown 1500 ms from a Combo_Release. These values are accepted for implementation and are tuned later on real devices.
+6. **Timing.** Gesture_Mode uses the M1 Spell gesture timing: no step timeouts and no minimum charge time. The only Gesture_Mode timing rule is the Combo_Cooldown of 1500 ms from a Combo_Release (provisional, tuned later on real devices). Revision: the earlier provisional values (summon-to-Fist timeout 2000 ms, Fist-to-release timeout 4000 ms, minimum charge 400 ms) were removed after manual testing showed the full combo failing in Gesture_Mode while the same sequence worked in Spell. An uncommitted diagnostic that raised both timeouts to 5000 ms was replaced by this change.
 7. **Gesture_Tracking_Setting.** A new on/off switch in the Secondary_Panel. It defaults to on for a Desktop_Device and off for a Mobile_Device, can be changed manually on both, and is kept in memory for the page session only (not persisted). Tracking never initializes before the user starts the camera.
-8. **Reuse of the M1 Fireball reducer.** The Combo_Recognizer is the existing M1 Fireball reducer with the step timeouts, Minimum_Charge and Combo_Cooldown added as Gesture_Mode timing rules, plus Gesture_Mode routing in the existing orchestrator. No second, independent Fireball state machine is introduced.
+8. **Reuse of the M1 Fireball reducer.** The Combo_Recognizer is the existing M1 Fireball reducer with the Combo_Cooldown added as the Gesture_Mode timing rule, plus Gesture_Mode routing in the existing orchestrator. No second, independent Fireball state machine is introduced.
 
 ## Glossary
 
@@ -37,7 +37,7 @@ M3.2 reuses all of the above. It adds no ML model, no second tracking pipeline a
 - **Open_Palm**, **Fist**, **Victory_Gesture**, **Shield_Pose**, **Locked_Hand**: As defined in the M1 spec and produced by the Gesture_Engine.
 - **Effect_Selector**: The existing Home_View effect picker in the Effect_Testing_Section, kept as a temporary testing control.
 - **Gesture_Mode**: The Home_Effect in which the Fireball_Combo and the Ghost_Toggle are both recognized without selecting Ghost or Spell.
-- **Combo_Recognizer**: The existing M1 Fireball reducer running with the Gesture_Mode timing rules, together with the Gesture_Mode event routing that feeds it. It turns Gesture_Engine events into Fireball_Combo steps, applies the Combo_Timeout, Minimum_Charge and Combo_Cooldown, and decides when a Combo_Release happens.
+- **Combo_Recognizer**: The existing M1 Fireball reducer running with the Gesture_Mode timing rules, together with the Gesture_Mode event routing that feeds it. It turns Gesture_Engine events into Fireball_Combo steps, applies the Combo_Cooldown, and decides when a Combo_Release happens.
 - **Camera_Session**: The time from an explicit camera start by the user until the camera stops or the Home_View session is disposed.
 - **Mobile_Device**: A browser whose primary pointer is coarse, as reported by the `(pointer: coarse)` media query. **Desktop_Device**: any other browser.
 - **Face_Model**, **Hand_Model**: The existing MediaPipe face and hand tracking models of the Tracking_Engine.
@@ -46,8 +46,6 @@ M3.2 reuses all of the above. It adds no ML model, no second tracking pipeline a
 - **Combo_In_Progress**: The state after a summon and before a Combo_Release or a Combo_Reset.
 - **Combo_Release**: The completed third Combo_Step.
 - **Combo_Reset**: Ending a Combo_In_Progress without a Combo_Release and without sending a Fireball_Throw.
-- **Combo_Timeout**: The maximum time allowed between two Combo_Steps.
-- **Minimum_Charge**: The minimum time between the charge step and an accepted release step.
 - **Combo_Cooldown**: The time after a Combo_Release during which no new summon is accepted.
 - **Summon_Visual**, **Charge_Visual**: The existing M1 Fireball visuals for the summoned and charging states.
 - **Local_Release_Visual**: The existing M1 in-canvas Fireball projectile, used when a Combo_Release sends nothing.
@@ -78,8 +76,8 @@ M3.2 reuses all of the above. It adds no ML model, no second tracking pipeline a
 
 1. WHEN an Open_Palm starts on a hand while Gesture_Mode is active, no Combo_In_Progress exists and the Combo_Cooldown has elapsed, THE Combo_Recognizer SHALL start a Combo_In_Progress locked to that hand and THE Web_App SHALL show the Summon_Visual.
 2. WHEN a Fist starts on the Locked_Hand of a summoned Combo_In_Progress, THE Combo_Recognizer SHALL complete the charge step and THE Web_App SHALL show the Charge_Visual.
-3. WHEN an Open_Palm starts on the Locked_Hand at least the Minimum_Charge (400 ms) after the charge step, THE Combo_Recognizer SHALL produce exactly one Combo_Release.
-4. IF an Open_Palm starts on the Locked_Hand earlier than the Minimum_Charge after the charge step, THEN THE Combo_Recognizer SHALL perform a Combo_Reset.
+3. WHEN an Open_Palm starts on the Locked_Hand after the charge step, THE Combo_Recognizer SHALL produce exactly one Combo_Release.
+4. THE Combo_Recognizer SHALL require no minimum time between the charge step and the release step, as in the M1 Spell timing.
 5. THE Combo_Recognizer SHALL ignore pose events from any hand other than the Locked_Hand while a Combo_In_Progress exists.
 6. WHILE Reduced_Motion is active, THE Web_App SHALL show the Summon_Visual and Charge_Visual with the existing M1 reduced-motion Fireball rendering.
 
@@ -120,13 +118,13 @@ M3.2 reuses all of the above. It adds no ML model, no second tracking pipeline a
 #### Acceptance Criteria
 
 1. THE Combo_Recognizer SHALL accept only pose starts emitted by the Gesture_Engine after its existing minimum hold and hysteresis.
-2. IF no Fist starts on the Locked_Hand within the Combo_Timeout of 2000 ms after the summon, THEN THE Combo_Recognizer SHALL perform a Combo_Reset.
-3. IF no Open_Palm starts on the Locked_Hand within 4000 ms after the charge step, THEN THE Combo_Recognizer SHALL perform a Combo_Reset.
+2. WHILE a Combo_In_Progress is summoned, THE Combo_Recognizer SHALL keep it until a Fist starts on the Locked_Hand or a Combo_Reset trigger of Requirement 6 occurs, with no step timeout, as in the M1 Spell timing.
+3. WHILE a Combo_In_Progress is charging, THE Combo_Recognizer SHALL keep it until an Open_Palm starts on the Locked_Hand or a Combo_Reset trigger of Requirement 6 occurs, with no step timeout, as in the M1 Spell timing.
 4. WHILE the Combo_Cooldown of 1500 ms after a Combo_Release is running, THE Combo_Recognizer SHALL ignore Open_Palm starts.
 5. WHILE an Outgoing_Throw is playing, THE Combo_Recognizer SHALL ignore Open_Palm starts that would start a new Combo_In_Progress.
 6. WHEN a Combo_Reset happens, THE Web_App SHALL remove the Summon_Visual and Charge_Visual within one rendered frame and send no Fireball_Throw.
-7. THE Web_App SHALL define the Combo_Timeout (2000 ms after the summon, 4000 ms after the charge step), Minimum_Charge (400 ms) and Combo_Cooldown (1500 ms) values as named provisional constants.
-8. THE Combo_Recognizer SHALL apply these rules inside the existing M1 Fireball reducer, and THE Fireball reducer SHALL keep its M1 behavior for the Spell effect and the Fallback_Controls.
+7. THE Web_App SHALL define the Combo_Cooldown (1500 ms) value as a named provisional constant.
+8. THE Combo_Recognizer SHALL apply the Combo_Cooldown inside the existing M1 Fireball reducer, and THE Fireball reducer SHALL keep its M1 behavior for the Spell effect and the Fallback_Controls.
 
 ### Requirement 6: Combo_Reset triggers and cleanup
 
@@ -137,7 +135,7 @@ M3.2 reuses all of the above. It adds no ML model, no second tracking pipeline a
 1. WHEN the Gesture_Engine reports the Locked_Hand as lost, THE Combo_Recognizer SHALL perform a Combo_Reset.
 2. WHEN the Match ends, the Tester activates Next or Stop, or a new Match starts, THE Combo_Recognizer SHALL perform a Combo_Reset.
 3. WHEN the camera stops, the page enters the Paused_State, or the Gesture_Tracking_Setting is turned off, THE Combo_Recognizer SHALL perform a Combo_Reset.
-4. WHEN the Home_View session is disposed, THE Web_App SHALL cancel every combo timer and release every tracking model, listener and animation frame created for Gesture_Mode.
+4. WHEN the Home_View session is disposed, THE Web_App SHALL cancel the Combo_Cooldown and release every tracking model, listener and animation frame created for Gesture_Mode.
 5. THE Web_App SHALL keep combo state, landmarks and per-frame gesture data outside Svelte reactive state and SHALL publish only state-name changes to the UI.
 
 ### Requirement 7: Gesture_Tracking_Setting and independence of video chat
@@ -162,7 +160,7 @@ M3.2 reuses all of the above. It adds no ML model, no second tracking pipeline a
 
 #### Acceptance Criteria
 
-1. THE implementation SHALL add example-based tests for: one full Fireball_Combo producing exactly one Fireball_Throw; a release before the Minimum_Charge; each Combo_Timeout; the Combo_Cooldown; a Combo_Reset on hand loss and on Match change; Victory_Gesture ignored during a Combo_In_Progress; no send while the interaction is unavailable; Local_Release_Visual suppressed only after a reported send; `throwFireball` returning true and false; a stale model load discarded; the Desktop_Device and Mobile_Device defaults of the Gesture_Tracking_Setting; and no model loaded with the Gesture_Tracking_Setting off.
+1. THE implementation SHALL add example-based tests for: one full Fireball_Combo producing exactly one Fireball_Throw; a quick release with no minimum charge time; no step timeout; the Combo_Cooldown; a Combo_Reset on hand loss and on Match change; Victory_Gesture ignored during a Combo_In_Progress; no send while the interaction is unavailable; Local_Release_Visual suppressed only after a reported send; `throwFireball` returning true and false; a stale model load discarded; the Desktop_Device and Mobile_Device defaults of the Gesture_Tracking_Setting; and no model loaded with the Gesture_Tracking_Setting off.
 2. THE implementation SHALL add no new property-based tests and SHALL keep the existing property-based tests passing unchanged.
 3. WHEN the implementation is complete, THE Vitest suites of `apps/web`, `apps/api` and `packages/shared`, the type check and the production build of `apps/web` SHALL pass in one final run.
 4. THE implementation SHALL document a manual procedure for M3.2 on desktop Chrome (primary) and Android Chrome (best effort), with every result row "pending" until a real run.

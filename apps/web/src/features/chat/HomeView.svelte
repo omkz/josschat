@@ -321,10 +321,14 @@
     }),
   );
 
-  // Combo_Reset on Match end, Next, Stop and a new Match (M3.2 R6.2).
+  // Combo_Reset on Match end, Next, Stop and a new Match (M3.2 R6.2). Primitive
+  // keys: `ui` is a new object on every controller publish, but these notify
+  // the effect only when their value changes.
+  const comboMatchKey = $derived(ui.media.matchId);
+  const comboKindKey = $derived(ui.kind);
   $effect(() => {
-    void ui.media.matchId;
-    void ui.kind;
+    void comboMatchKey;
+    void comboKindKey;
     untrack(() => lobby.playground.resetCombo());
   });
 

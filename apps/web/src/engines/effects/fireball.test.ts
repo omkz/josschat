@@ -248,34 +248,37 @@ describe("reduceFireball: combo timing (M3.2 Requirements 2.3, 2.4, 5.2-5.4, 5.8
   const IDLE_AT_0 = createFireballContext();
   const CHARGED_AT_100 = comboRun([palm(1, 0), fist(1, 100)]);
 
-  it("a full combo yields exactly one charging.release.gesture", () => {
-    const actions = [palm(1, 0), fist(1, 100), palm(1, 100 + COMBO.MIN_CHARGE_MS), palm(1, 600), tick(700)];
+  const comboRules = (actions: FireballAction[]) => {
     let ctx = IDLE_AT_0;
     const rules = actions.map((action) => {
       const r = combo(ctx, action);
       ctx = r.context;
       return r.rule;
     });
+    return { rules, ctx };
+  };
+
+  it("a full combo yields exactly one charging.release.gesture", () => {
+    const { rules, ctx } = comboRules([palm(1, 0), fist(1, 100), palm(1, 500), palm(1, 600), tick(700)]);
     expect(rules.filter((rule) => rule === "charging.release.gesture")).toHaveLength(1);
     expect(rules.slice(0, 3)).toEqual(["idle.summon.gesture", "summoned.charge.gesture", "charging.release.gesture"]);
     expect(ctx.state).toBe("released");
   });
 
-  it("a release before the Minimum_Charge resets to idle", () => {
-    const r = combo(CHARGED_AT_100, palm(1, 100 + COMBO.MIN_CHARGE_MS - 1));
-    expect(r.rule).toBe("charging.release.early");
-    expect(r.context).toEqual({ state: "idle", lockedHandId: null, sequenceKind: "none", enteredAt: 499 });
+  it("a quick Fist then Open_Palm under 400 ms still releases (no minimum charge)", () => {
+    const { rules, ctx } = comboRules([palm(1, 0), fist(1, 50), palm(1, 100)]);
+    expect(rules).toEqual(["idle.summon.gesture", "summoned.charge.gesture", "charging.release.gesture"]);
+    expect(ctx).toMatchObject({ state: "released", lockedHandId: 1, sequenceKind: "gesture" });
   });
 
-  it("resets on the summon timeout at 2000 ms and the charge timeout at 4000 ms", () => {
+  it("has no step timeouts: a long summon and a long charge still release", () => {
+    const late = 1e6;
     const summoned = comboRun([palm(1, 0)]);
-    expect(combo(summoned, tick(COMBO.SUMMON_TIMEOUT_MS - 1)).accepted).toBe(false);
-    expect(combo(summoned, tick(COMBO.SUMMON_TIMEOUT_MS))).toMatchObject({ rule: "summoned.timeout", context: { state: "idle" } });
-    expect(combo(CHARGED_AT_100, tick(100 + COMBO.CHARGE_TIMEOUT_MS - 1)).accepted).toBe(false);
-    expect(combo(CHARGED_AT_100, tick(100 + COMBO.CHARGE_TIMEOUT_MS))).toMatchObject({
-      rule: "charging.timeout",
-      context: { state: "idle", lockedHandId: null, sequenceKind: "none" },
-    });
+    expect(combo(summoned, tick(late)).accepted).toBe(false);
+    const charging = combo(summoned, fist(1, late));
+    expect(charging.rule).toBe("summoned.charge.gesture");
+    expect(combo(charging.context, tick(late * 2)).accepted).toBe(false);
+    expect(combo(charging.context, palm(1, late * 3)).rule).toBe("charging.release.gesture");
   });
 
   it("rejects a new summon until 1500 ms after the release", () => {
@@ -292,19 +295,8 @@ describe("reduceFireball: combo timing (M3.2 Requirements 2.3, 2.4, 5.2-5.4, 5.8
     expect(combo(idle, palm(2, releaseAt + COMBO.COOLDOWN_MS)).rule).toBe("idle.summon.gesture");
   });
 
-  it("deadline first: a Fist after 2000 ms with no tick in between resets instead of charging", () => {
-    const r = combo(comboRun([palm(1, 0)]), fist(1, COMBO.SUMMON_TIMEOUT_MS));
-    expect(r.rule).toBe("summoned.timeout");
-    expect(r.context.state).toBe("idle");
-  });
-
-  it("deadline first: an Open_Palm after 4000 ms with no tick in between resets instead of releasing", () => {
-    const r = combo(CHARGED_AT_100, palm(1, 100 + COMBO.CHARGE_TIMEOUT_MS));
-    expect(r.rule).toBe("charging.timeout");
-    expect(r.context.state).toBe("idle");
-  });
-
-  it("M1 timing never applies the timeout or early-release rows", () => {
+  it("M1 timing is unchanged: no timeouts, no minimum charge, cooldown FIREBALL.COOLDOWN_MS", () => {
+    expect(M1_FIREBALL_TIMING).toEqual({ cooldownMs: FIREBALL.COOLDOWN_MS });
     const late = 1e6;
     const summoned = run([palm(1, 0)]);
     expect(reduceFireball(summoned, tick(late)).accepted).toBe(false);

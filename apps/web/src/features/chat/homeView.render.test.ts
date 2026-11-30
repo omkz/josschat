@@ -266,4 +266,14 @@ describe('Gesture_Tracking_Setting', () => {
     flushSync();
     expect(vi.mocked(lobby.playground.resetCombo).mock.calls.length).toBeGreaterThan(before);
   });
+  it('does not reset the combo on a publish that keeps the Match and kind', () => {
+    const { lobby } = setup();
+    const connected = uiState({ kind: 'connected', inMatch: true, media: { ...uiState().media, matchId: 'm-1' } });
+    lobby.controller.publish(connected);
+    flushSync();
+    const before = vi.mocked(lobby.playground.resetCombo).mock.calls.length;
+    lobby.controller.publish({ ...connected, label: 'Connected again', searchElapsedMs: 5_000 });
+    flushSync();
+    expect(vi.mocked(lobby.playground.resetCombo).mock.calls.length).toBe(before);
+  });
 });
