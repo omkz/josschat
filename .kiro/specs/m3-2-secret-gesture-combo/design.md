@@ -48,7 +48,7 @@ The orchestrator derives two model lists from closure state: `trackingEnabled`, 
 
 - `faceWarm` turns true when routing moves Ghost from neutral to transformed in Gesture_Mode. The orchestrator then calls the existing `loadModels()`, which keeps the hand model and adds the face model.
 - `faceWarm` turns false on `stop()`, on `setTrackingEnabled(false)` and when Gesture_Mode is left. The next `setActiveModels` call then releases the face model.
-- **Stale loads.** No new mechanism is needed. Two guards already exist. `trackingEngine.setActiveModels` invalidates its request token on each call and closes a task instance that resolves for a superseded token (`loadModel` → `closeQuietly`). The orchestrator ignores a resolution whose `loadGeneration` is old. M3.2 makes sure each new exit path (tracking off, effect change away from Gesture_Mode, camera stop, dispose) increments `loadGeneration` and calls `cancelPendingLoads()` and then `setActiveModels([])` or the reduced list. A regression test covers a face load that resolves after tracking was turned off.
+- **Stale loads.** No new mechanism is needed. Two guards already exist. `trackingEngine.setActiveModels` invalidates its request token on each call and closes a task instance that resolves for a superseded token (`loadModel` → `closeQuietly`). The orchestrator ignores a resolution whose `loadGeneration` is old. M3.2 makes sure each new exit path (tracking off, effect change away from Gesture_Mode, camera stop, dispose) increments `loadGeneration` and calls `cancelPendingLoads()` and then `setActiveModels([])` or the reduced list. A regression test covers a face load that resolves after tracking was turned off. All load paths (`start`, `retryTracking`, effect switch, Ghost face lazy load, camera restart) go through one `loadModels()` that returns early when `trackingEnabled` is false.
 
 ### Combo timing in the existing reducer
 
@@ -83,6 +83,8 @@ New table rows. All of them use gesture-only guards, so Manual_Sequences and tak
 | `summoned.timeout` | summoned | tick | `gesture` and `now − enteredAt ≥ summonTimeoutMs` | idle (clear) |
 | `charging.timeout` | charging | tick | `gesture` and `now − enteredAt ≥ chargeTimeoutMs` | idle (clear) |
 | `charging.release.early` (placed before `charging.release.gesture`) | charging | `gesture.openPalm.start` | `lockedHand` and `minChargeMs > 0` and `now − enteredAt < minChargeMs` | idle (clear) |
+
+Deadline first: with finite timeouts, `reduceFireball` applies an expired `summoned.timeout` / `charging.timeout` before evaluating any other action, so a late Fist or Open_Palm resets the combo and never advances it.
 
 `cooldownElapsed` reads `timing.cooldownMs`. Under `M1_FIREBALL_TIMING` none of the new guards can pass, so the M1 reference-model property test (`fireball.property.test.ts`) and the example tests pass unchanged (Requirement 8.2). `enteredAt` already marks the summon and charge times, so the timeouts and the Minimum_Charge need no new context fields. `FireballContext` keeps its four fields.
 
