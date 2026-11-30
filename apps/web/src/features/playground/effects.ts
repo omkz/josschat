@@ -12,7 +12,7 @@
  */
 import type { TrackingModel } from "../../engines/tracking/trackingEngine";
 
-export type ActiveEffectId = "none" | "ghost" | "spell";
+export type ActiveEffectId = "none" | "ghost" | "spell" | "gesture";
 
 export interface GestureHintEntry {
   /** What to do with the hand, for example "Hold a victory sign"; null for a control-only action. */
@@ -77,12 +77,23 @@ export const EFFECT_DEFINITIONS: Readonly<Record<ActiveEffectId, EffectDefinitio
       },
     ],
   }),
+  // Gesture_Mode (M3.2): Fireball_Combo and Ghost_Toggle without selecting an effect.
+  // No gesture hints: the combo is a secret (M3.2 Requirement 1.6).
+  gesture: define({
+    id: "gesture",
+    label: "Gestures",
+    description: "Use your hands.",
+    models: ["hand"],
+    gestures: [],
+  }),
 });
 
 /** Picker order (Requirement 7.1). */
 export const EFFECT_IDS: readonly ActiveEffectId[] = Object.freeze(["ghost", "spell"]);
-/** Home_View Effect_Testing_Section order (M2.5 Requirement 8.3). */
-export const HOME_EFFECT_IDS: readonly ActiveEffectId[] = Object.freeze(["none", "ghost", "spell"]);
+/** Home_View Effect_Testing_Section order (M2.5 Requirement 8.3, M3.2 Requirement 1.4). */
+export const HOME_EFFECT_IDS: readonly ActiveEffectId[] = Object.freeze(["gesture", "none", "ghost", "spell"]);
+/** Home_Effect when the Home_View opens: Gesture_Mode (M3.2 Requirement 1.1). Replaces the M2.5 None default. */
+export const HOME_DEFAULT_EFFECT: ActiveEffectId = "gesture";
 
 export const DEFAULT_ACTIVE_EFFECT: ActiveEffectId = "spell";
 

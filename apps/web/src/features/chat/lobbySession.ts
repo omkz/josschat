@@ -17,6 +17,7 @@ import { createChatController, type ChatController } from '../../engines/rtc/cha
 import { createMediaBoundary } from '../../engines/rtc/mediaBoundary';
 import { createBrowserPlaygroundSession } from '../playground/browserSession';
 import type { ActiveEffectId } from '../playground/effects';
+import type { ComboHook } from '../playground/orchestrator';
 import type { PlaygroundSession, PlaygroundSessionView } from '../playground/playgroundSession';
 import { browserStorage, readPrivacyPreference, writePrivacyPreference } from './privacyPreference';
 
@@ -27,6 +28,8 @@ export type LobbyPlayground = Pick<
   | 'startCamera'
   | 'stopCamera'
   | 'selectEffect'
+  | 'setTrackingEnabled'
+  | 'resetCombo'
   | 'dispatchFallback'
   | 'retryTracking'
   | 'retryRender'
@@ -40,6 +43,8 @@ export type LobbyPlayground = Pick<
 
 export interface LobbySessionOptions {
   readonly activeEffect: ActiveEffectId;
+  /** Initial Gesture_Tracking_Setting (M3.2 Requirement 7); defaults to on. */
+  readonly trackingEnabled?: boolean;
   readonly view: PlaygroundSessionView;
   readonly getVideo: () => HTMLVideoElement | null;
   readonly getCanvas: () => HTMLCanvasElement | null;
@@ -69,9 +74,11 @@ export type GuestPlaygroundOptions = Omit<LobbySessionOptions, 'onSignedOut'>;
 /** Guest_Mode builds only a Playground session: no chat controller, socket, peer or microphone (M2.5 R2.2). */
 export type GuestPlaygroundFactory = (options: GuestPlaygroundOptions) => LobbyPlayground;
 
+/** Guest_Mode passes no combo hook: every Combo_Release is local-only, with no network traffic (M3.2 R3.5). */
 export const createGuestPlayground: GuestPlaygroundFactory = (options) =>
   createBrowserPlaygroundSession({
     activeEffect: options.activeEffect,
+    trackingEnabled: options.trackingEnabled,
     view: options.view,
     getVideo: options.getVideo,
     getCanvas: options.getCanvas,
@@ -80,8 +87,20 @@ export const createGuestPlayground: GuestPlaygroundFactory = (options) =>
   }).session;
 
 export const createLobbySession: LobbySessionFactory = (options) => {
+  // The controller needs the session's Render_Engine, so it is built second.
+  // It is assigned before the camera can start, so no frame runs without it;
+  // until then the hook reports a local-only release.
+  let controller: ChatController | null = null;
+  const combo: ComboHook = {
+    // Sends through the M3.1 path; false means nothing was sent (M3.2 R3.1, R3.4).
+    release: () => controller?.throwFireball() ?? false,
+    // A playing Outgoing_Throw blocks a new summon (M3.2 R5.5).
+    blocked: () => controller !== null && controller.snapshot.interaction.outgoing !== null,
+  };
   const { session, render } = createBrowserPlaygroundSession({
     activeEffect: options.activeEffect,
+    trackingEnabled: options.trackingEnabled,
+    combo,
     view: options.view,
     getVideo: options.getVideo,
     getCanvas: options.getCanvas,
@@ -89,7 +108,7 @@ export const createLobbySession: LobbySessionFactory = (options) => {
     label: 'Lobby',
   });
   const storage = browserStorage();
-  const controller = createChatController({
+  controller = createChatController({
     media: createMediaBoundary({ render }),
     privacyMode: readPrivacyPreference(storage),
     persistPrivacy: (privacyMode) => writePrivacyPreference(storage, privacyMode),

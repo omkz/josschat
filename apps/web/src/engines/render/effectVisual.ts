@@ -30,7 +30,7 @@ import type { CompositeSize } from "./coordinates";
 import type { EffectQuality } from "./renderEngine";
 
 /** Effect ids as the effect picker names them. */
-export type RenderEffectId = "ghost" | "spell";
+export type RenderEffectId = "ghost" | "spell" | "gesture";
 
 /** Smoothed landmark in normalized, unmirrored landmark space. */
 export interface RenderLandmark {

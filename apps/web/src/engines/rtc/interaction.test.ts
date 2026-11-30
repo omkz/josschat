@@ -145,7 +145,10 @@ describe('createInteractionSession', () => {
 
   it('setConnected(false) clears both flights and their timers', () => {
     const { session, channel, timers } = setup();
-    session.throwFireball();
+    expect(session.throwFireball()).toBe(true);
+    // A second throw while the Outgoing_Throw plays sends nothing.
+    expect(session.throwFireball()).toBe(false);
+    expect(channel.sent).toHaveLength(1);
     channel.deliver(throwMessage(1));
     expect(session.snapshot.outgoing).not.toBeNull();
     expect(session.snapshot.incoming).not.toBeNull();
@@ -155,6 +158,18 @@ describe('createInteractionSession', () => {
     expect(session.snapshot.outgoing).toBeNull();
     expect(session.snapshot.incoming).toBeNull();
     expect(session.snapshot.available).toBe(false);
+    expect(timers.pending.size).toBe(0);
+    expect(session.throwFireball()).toBe(false);
+    expect(channel.sent).toHaveLength(1);
+  });
+
+  it('throwFireball returns false and starts no Outgoing_Throw on a send error', () => {
+    const { session, channel, timers } = setup();
+    channel.send = () => {
+      throw new Error('send failed');
+    };
+    expect(session.throwFireball()).toBe(false);
+    expect(session.snapshot.outgoing).toBeNull();
     expect(timers.pending.size).toBe(0);
   });
 
@@ -171,7 +186,7 @@ describe('createInteractionSession', () => {
     expect(channel.closeCalls).toBe(1);
 
     channel.everAddedMessageHandlers[0]!({ data: throwMessage(2) } as MessageEvent);
-    session.throwFireball();
+    expect(session.throwFireball()).toBe(false);
     session.setConnected(true);
     expect(channel.sent).toHaveLength(1);
     expect(timers.pending.size).toBe(0);

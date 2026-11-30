@@ -231,7 +231,7 @@ function setup() {
   };
   const visuals = createEffectVisualSwitcher(
     render,
-    { none: [], ghost: [visualFactory("ghost")], spell: [visualFactory("fireball"), visualFactory("shield")] },
+    { none: [], ghost: [visualFactory("ghost")], spell: [visualFactory("fireball"), visualFactory("shield")], gesture: [] },
     () => undefined,
   );
   const pending = new Map<number, () => void>();
@@ -668,6 +668,23 @@ describe("quality selection through the session (13.5, 13.7; task 34.4)", () => 
     s.session.dispose();
     s.session.selectQuality("low");
     s.session.dismissStrugglingNotice();
+    expect(s.rec.loops).toHaveLength(loops);
+  });
+});
+
+describe("Gesture_Tracking_Setting through the session (M3.2 7.2)", () => {
+  it("forwards tracking off to the loop, releases the models and ignores calls after dispose", async () => {
+    const s = setup();
+    s.session.connect();
+    await startActive(s);
+    expect(s.session.getSnapshot()).toMatchObject({ trackingEnabled: true, models: "ready" });
+    s.session.setTrackingEnabled(false);
+    expect(s.rec.loops.at(-1)).toMatchObject({ trackingEnabled: false, models: "idle" });
+
+    const loops = s.rec.loops.length;
+    s.session.dispose();
+    s.session.setTrackingEnabled(true);
+    s.session.resetCombo();
     expect(s.rec.loops).toHaveLength(loops);
   });
 });

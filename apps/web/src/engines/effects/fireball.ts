@@ -27,6 +27,50 @@ export const FIREBALL = {
   ANCHOR_TRANSITION_MS: 250,
 } as const;
 
+/**
+ * Timing profile for the reducer. The M1 profile disables the step timeouts and
+ * the Minimum_Charge; the combo profile is used by Gesture_Mode (M3.2).
+ */
+export interface FireballTiming {
+  /** Summon-to-Fist deadline for a Gesture_Driven_Sequence. M1: Infinity. */
+  readonly summonTimeoutMs: number;
+  /** Fist-to-release deadline for a Gesture_Driven_Sequence. M1: Infinity. */
+  readonly chargeTimeoutMs: number;
+  /** Minimum time in `charging` before a gesture release. M1: 0 (guard disabled). */
+  readonly minChargeMs: number;
+  /** Time in `cooldown` before returning to idle. */
+  readonly cooldownMs: number;
+}
+
+/** M1 timing: no step timeouts, no Minimum_Charge (Requirement 5.8). */
+export const M1_FIREBALL_TIMING: FireballTiming = {
+  summonTimeoutMs: Number.POSITIVE_INFINITY,
+  chargeTimeoutMs: Number.POSITIVE_INFINITY,
+  minChargeMs: 0,
+  cooldownMs: FIREBALL.COOLDOWN_MS,
+};
+
+/** Gesture_Mode combo constants (Requirement 5.7). PROVISIONAL, tuned on real devices. */
+export const COMBO = {
+  /** Combo_Timeout from the summon to the Fist. PROVISIONAL */
+  SUMMON_TIMEOUT_MS: 2000,
+  /** Combo_Timeout from the charge step to the release. PROVISIONAL */
+  CHARGE_TIMEOUT_MS: 4000,
+  /** Minimum_Charge before a release counts. PROVISIONAL */
+  MIN_CHARGE_MS: 400,
+  /** Combo_Cooldown, measured from the Combo_Release. PROVISIONAL */
+  COOLDOWN_MS: 1500,
+} as const;
+
+/** Combo timing for Gesture_Mode. */
+export const COMBO_FIREBALL_TIMING: FireballTiming = {
+  summonTimeoutMs: COMBO.SUMMON_TIMEOUT_MS,
+  chargeTimeoutMs: COMBO.CHARGE_TIMEOUT_MS,
+  minChargeMs: COMBO.MIN_CHARGE_MS,
+  // `released` lasts FLIGHT_DURATION_MS, then `cooldown`: 600 + 900 = 1500 ms after the release.
+  cooldownMs: COMBO.COOLDOWN_MS - FIREBALL.FLIGHT_DURATION_MS,
+};
+
 export type FireballState = "idle" | "summoned" | "charging" | "released" | "cooldown";
 export type FireballSequenceKind = "none" | "gesture" | "manual";
 
@@ -79,6 +123,10 @@ export type FireballTrigger =
  * - `lockedHand`: Gesture_Driven_Sequence and the action's hand is the Locked_Hand.
  * - `manual` / `gesture`: the current `sequenceKind`.
  * - `flightElapsed` / `cooldownElapsed`: timer measured from `enteredAt`.
+ * - `summonTimeout` / `chargeTimeout`: `gesture` and the step deadline of the
+ *   timing profile has passed (never under M1 timing).
+ * - `chargeTooShort`: `lockedHand` and the Minimum_Charge has not elapsed
+ *   (never under M1 timing).
  */
 export type FireballGuard =
   | "always"
@@ -86,7 +134,10 @@ export type FireballGuard =
   | "manual"
   | "gesture"
   | "flightElapsed"
-  | "cooldownElapsed";
+  | "cooldownElapsed"
+  | "summonTimeout"
+  | "chargeTimeout"
+  | "chargeTooShort";
 
 /**
  * How the lock fields change on the transition.
@@ -107,6 +158,9 @@ export type FireballRuleId =
   | "summoned.cancel.fallback"
   | "summoned.cancel.handLost"
   | "summoned.reset"
+  | "summoned.timeout"
+  | "charging.timeout"
+  | "charging.release.early"
   | "charging.release.gesture"
   | "charging.release.fallback"
   | "charging.release.takeover"
@@ -130,6 +184,8 @@ export interface FireballTransition {
 /**
  * Transition table (design.md "Fireball transition table"). Rows are checked in
  * order; the first row whose `from`, `trigger` and `guard` match is applied.
+ * Exception: with a finite step timeout, an expired `*.timeout` row is applied
+ * first for any action (see `expiredTimeout`).
  * Combinations not listed are rejected and leave the context unchanged, which
  * covers: gesture-end events, any gesture during a Manual_Sequence, gestures from
  * a hand other than the Locked_Hand, `handLost` during a Manual_Sequence or for
@@ -145,7 +201,10 @@ export const FIREBALL_TRANSITIONS: readonly FireballTransition[] = [
   { id: "summoned.cancel.fallback", from: "summoned", trigger: "fallback.cancel", guard: "always", to: "idle", lock: "clear" },
   { id: "summoned.cancel.handLost", from: "summoned", trigger: "handLost", guard: "lockedHand", to: "idle", lock: "clear" },
   { id: "summoned.reset", from: "summoned", trigger: "reset", guard: "always", to: "idle", lock: "clear" },
+  { id: "summoned.timeout", from: "summoned", trigger: "tick", guard: "summonTimeout", to: "idle", lock: "clear" },
 
+  { id: "charging.timeout", from: "charging", trigger: "tick", guard: "chargeTimeout", to: "idle", lock: "clear" },
+  { id: "charging.release.early", from: "charging", trigger: "gesture.openPalm.start", guard: "chargeTooShort", to: "idle", lock: "clear" },
   { id: "charging.release.gesture", from: "charging", trigger: "gesture.openPalm.start", guard: "lockedHand", to: "released", lock: "keep" },
   { id: "charging.release.fallback", from: "charging", trigger: "fallback.release", guard: "manual", to: "released", lock: "keep" },
   { id: "charging.release.takeover", from: "charging", trigger: "fallback.release", guard: "gesture", to: "released", lock: "convertToManual" },
@@ -188,28 +247,65 @@ function actionHandId(action: FireballAction): TrackedHandId | null {
   return action.type === "gesture" || action.type === "handLost" ? action.handId : null;
 }
 
-function guardPasses(guard: FireballGuard, context: FireballContext, action: FireballAction): boolean {
+function isLockedHand(context: FireballContext, action: FireballAction): boolean {
+  const handId = actionHandId(action);
+  return (
+    context.sequenceKind === "gesture" &&
+    context.lockedHandId !== null &&
+    handId !== null &&
+    handId === context.lockedHandId
+  );
+}
+
+function guardPasses(
+  guard: FireballGuard,
+  context: FireballContext,
+  action: FireballAction,
+  timing: FireballTiming,
+): boolean {
+  const elapsed = action.now - context.enteredAt;
   switch (guard) {
     case "always":
       return true;
-    case "lockedHand": {
-      const handId = actionHandId(action);
-      return (
-        context.sequenceKind === "gesture" &&
-        context.lockedHandId !== null &&
-        handId !== null &&
-        handId === context.lockedHandId
-      );
-    }
+    case "lockedHand":
+      return isLockedHand(context, action);
     case "manual":
       return context.sequenceKind === "manual";
     case "gesture":
       return context.sequenceKind === "gesture";
     case "flightElapsed":
-      return action.now - context.enteredAt >= FIREBALL.FLIGHT_DURATION_MS;
+      return elapsed >= FIREBALL.FLIGHT_DURATION_MS;
     case "cooldownElapsed":
-      return action.now - context.enteredAt >= FIREBALL.COOLDOWN_MS;
+      return elapsed >= timing.cooldownMs;
+    case "summonTimeout":
+      return context.sequenceKind === "gesture" && elapsed >= timing.summonTimeoutMs;
+    case "chargeTimeout":
+      return context.sequenceKind === "gesture" && elapsed >= timing.chargeTimeoutMs;
+    case "chargeTooShort":
+      return isLockedHand(context, action) && timing.minChargeMs > 0 && elapsed < timing.minChargeMs;
   }
+}
+
+/**
+ * Deadline first: an expired step timeout of a Gesture_Driven_Sequence wins
+ * over any other action, so a late gesture resets the combo instead of
+ * advancing it. Under M1 timing the deadlines are infinite and this never applies.
+ */
+function expiredTimeout(
+  context: FireballContext,
+  action: FireballAction,
+  timing: FireballTiming,
+): FireballTransition | null {
+  let id: FireballRuleId;
+  if (context.state === "summoned" && Number.isFinite(timing.summonTimeoutMs)) {
+    id = "summoned.timeout";
+  } else if (context.state === "charging" && Number.isFinite(timing.chargeTimeoutMs)) {
+    id = "charging.timeout";
+  } else {
+    return null;
+  }
+  const row = FIREBALL_TRANSITIONS.find((candidate) => candidate.id === id);
+  return row !== undefined && guardPasses(row.guard, context, action, timing) ? row : null;
 }
 
 function applyLock(
@@ -234,10 +330,15 @@ function applyLock(
 export function findFireballTransition(
   context: FireballContext,
   action: FireballAction,
+  timing: FireballTiming = M1_FIREBALL_TIMING,
 ): FireballTransition | null {
+  const expired = expiredTimeout(context, action, timing);
+  if (expired !== null) {
+    return expired;
+  }
   const trigger = fireballTrigger(action);
   for (const row of FIREBALL_TRANSITIONS) {
-    if (row.from === context.state && row.trigger === trigger && guardPasses(row.guard, context, action)) {
+    if (row.from === context.state && row.trigger === trigger && guardPasses(row.guard, context, action, timing)) {
       return row;
     }
   }
@@ -247,9 +348,16 @@ export function findFireballTransition(
 /**
  * The Fireball Action_Reducer. Pure: no clock reads, no mutation. Time comes
  * only from `action.now`. A rejected action returns the same `context` object.
+ * `timing` defaults to the M1 profile; Gesture_Mode passes `COMBO_FIREBALL_TIMING`.
+ * With finite step timeouts an expired deadline is applied before any other
+ * action, which is then consumed without advancing the combo.
  */
-export function reduceFireball(context: FireballContext, action: FireballAction): FireballReduceResult {
-  const row = findFireballTransition(context, action);
+export function reduceFireball(
+  context: FireballContext,
+  action: FireballAction,
+  timing: FireballTiming = M1_FIREBALL_TIMING,
+): FireballReduceResult {
+  const row = findFireballTransition(context, action, timing);
   if (row === null) {
     return { context, accepted: false, rule: null };
   }

@@ -17,6 +17,7 @@ export const EFFECT_LABELS: Readonly<Record<ActiveEffectId, string>> = Object.fr
   none: EFFECT_DEFINITIONS.none.label,
   ghost: EFFECT_DEFINITIONS.ghost.label,
   spell: EFFECT_DEFINITIONS.spell.label,
+  gesture: EFFECT_DEFINITIONS.gesture.label,
 });
 
 const TRACKING_SUBJECT: Readonly<Record<ActiveEffectId, string>> = Object.freeze({
@@ -24,6 +25,7 @@ const TRACKING_SUBJECT: Readonly<Record<ActiveEffectId, string>> = Object.freeze
   none: "",
   ghost: "Face",
   spell: "Hand",
+  gesture: "Hand",
 });
 
 const MODEL_NAMES: Readonly<Record<TrackingModel, string>> = Object.freeze({

@@ -46,7 +46,8 @@ export interface MockLobby {
   readonly playground: LobbyPlayground;
 }
 
-export function mockLobby(initial: ChatUiState = uiState()): MockLobby {
+/** `loop` overrides the Playground snapshot the view reads on mount (default: None, idle). */
+export function mockLobby(initial: ChatUiState = uiState(), loopOverrides: Partial<OrchestratorSnapshot> = {}): MockLobby {
   let snapshot = initial;
   const listeners = new Set<(state: ChatUiState) => void>();
   const controller = {
@@ -70,19 +71,29 @@ export function mockLobby(initial: ChatUiState = uiState()): MockLobby {
     setMuted: vi.fn(() => ({ applied: true, elapsedMs: 0 })),
     setCameraOff: vi.fn(async () => ({ applied: true, elapsedMs: 0 })),
     retryMic: vi.fn(async () => {}),
-    throwFireball: vi.fn(),
+    throwFireball: vi.fn(() => false),
     dispose: vi.fn(),
     publish(state: ChatUiState) {
       snapshot = state;
       for (const listener of listeners) listener(state);
     },
   };
-  const loop = { phase: 'idle', activeEffect: 'none', compositeMayBeFrozen: false, pausedNotice: false, error: null };
+  const loop = {
+    phase: 'idle',
+    activeEffect: 'none',
+    compositeMayBeFrozen: false,
+    pausedNotice: false,
+    error: null,
+    fallback: [],
+    ...loopOverrides,
+  };
   const playground: LobbyPlayground = {
     connect: vi.fn(),
     startCamera: vi.fn(),
     stopCamera: vi.fn(),
     selectEffect: vi.fn(),
+    setTrackingEnabled: vi.fn(),
+    resetCombo: vi.fn(),
     dispatchFallback: vi.fn(),
     retryTracking: vi.fn(),
     retryRender: vi.fn(),

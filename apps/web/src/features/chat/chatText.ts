@@ -125,6 +125,13 @@ export const INTERACTION_NEEDS_PARTNER = 'Available while you are connected to a
 export const FIREBALL_SEND_FAILED = 'Fireball could not be sent';
 
 /**
+ * Gesture_Tracking_Setting texts (M3.2 R7.1, R7.5). The switch has no combo
+ * or gesture instructions (M3.2 R1.6).
+ */
+export const GESTURE_TRACKING_LABEL = 'Gesture tracking';
+export const GESTURE_TRACKING_UNAVAILABLE = 'Gesture tracking unavailable';
+
+/**
  * Hint line under the Throw Fireball button. Outside `connected` it names
  * the precondition; while connected it reports a failed send or an
  * unavailable channel, and is null when a throw can be sent.

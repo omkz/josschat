@@ -124,8 +124,38 @@
  * the user chose that tier, and the controller is not allowed to lower it.
  * Every selection restarts the windows, so the notice clears on a selection
  * and needs a fresh full window to return.
+ *
+ * Gesture_Mode (M3.2, `activeEffect === "gesture"`). Gesture events route
+ * with `mode: "gesture"` (see `routeGestureEvents`) and every Fireball action,
+ * including the per-tick `tick`, uses `COMBO_FIREBALL_TIMING`. `summonBlocked`
+ * is read from `combo.blocked()` once per tick. When the tracking stage moves
+ * the Fireball from `charging` to `released`, `combo.release()` is called
+ * once; a true result hides the in-canvas projectile while the Fireball stays
+ * `released`. Combo_Reset paths: effect switch away from Gesture_Mode
+ * (Fireball `reset`, Ghost `effectDeactivated`), `enterPaused`, `stop`, hand
+ * loss through the reducer, and `resetCombo()`.
+ *
+ * Tracking setting and model lists (M3.2 design "Model loading and
+ * inference"). `loadedModelList()` and `inferenceModelList()` derive the
+ * loaded and the inferred models from `trackingEnabled`, `faceWarm` and the
+ * Ghost state: nothing while tracking is off; in Gesture_Mode hand only until
+ * the first Ghost transform of the Camera_Session sets `faceWarm`, then face
+ * and hand loaded, with face inference only while Ghost is transformed; the
+ * other effects use `EFFECT_MODELS` unchanged. `loadModels()` is the single
+ * load path and returns early while tracking is off. Every exit path
+ * (tracking off, leaving Gesture_Mode, `stop`, `dispose`) increments
+ * `loadGeneration` and cancels pending loads, so a late resolution is ignored
+ * here and its task instance is closed by the Tracking_Engine.
  */
-import { createFireballContext, reduceFireball, type FireballAction, type FireballContext } from "../../engines/effects/fireball";
+import {
+  COMBO_FIREBALL_TIMING,
+  createFireballContext,
+  M1_FIREBALL_TIMING,
+  reduceFireball,
+  type FireballAction,
+  type FireballContext,
+  type FireballTiming,
+} from "../../engines/effects/fireball";
 import { createGhostContext, reduceGhost, type GhostContext } from "../../engines/effects/ghost";
 import { createShieldContext, reduceShield, type ShieldContext } from "../../engines/effects/shield";
 import {
@@ -185,6 +215,7 @@ export const EFFECT_MODELS: Readonly<Record<ActiveEffectId, readonly TrackingMod
   none: EFFECT_DEFINITIONS.none.models,
   ghost: EFFECT_DEFINITIONS.ghost.models,
   spell: EFFECT_DEFINITIONS.spell.models,
+  gesture: EFFECT_DEFINITIONS.gesture.models,
 });
 
 export const ORCHESTRATOR = Object.freeze({
@@ -271,6 +302,8 @@ export interface OrchestratorSnapshot {
    * (`describeFallbackControls`).
    */
   readonly fallback: readonly FallbackValidity[];
+  /** The Gesture_Tracking_Setting (M3.2 Requirement 7). Replaced only by `setTrackingEnabled`. */
+  readonly trackingEnabled: boolean;
 }
 
 /** A held Quality_Tier, or automatic mode. */
@@ -329,6 +362,33 @@ export interface PlaygroundOrchestratorOptions {
    * `effectVisuals.ts`). The owner registers the initial Effect's visuals itself.
    */
   readonly visuals?: { activate(effect: ActiveEffectId): void };
+  /**
+   * Gesture_Mode release hook (M3.2 Requirements 3.1-3.5, 5.5); absent in
+   * Guest_Mode, where every Combo_Release is local-only. See `ComboHook`.
+   */
+  readonly combo?: ComboHook;
+  /**
+   * Initial Gesture_Tracking_Setting (M3.2 Requirement 7). Defaults to true.
+   * While false no tracking model is loaded and no inference runs; the camera
+   * loop, rendering and the Fallback_Controls keep working. Changed later
+   * through `setTrackingEnabled`.
+   */
+  readonly trackingEnabled?: boolean;
+}
+
+/**
+ * Connects the Combo_Recognizer to the chat (M3.2 design "Release path").
+ * Both calls are synchronous and are made only in Gesture_Mode.
+ * - `release()`: called once per Combo_Release (Fireball `charging` →
+ *   `released`). Returns true exactly when a Fireball_Throw was sent; the
+ *   in-canvas projectile is then hidden so the Cross_Screen_Animation is the
+ *   only travelling Fireball. False, or a throw, plays the projectile locally.
+ * - `blocked()`: read once per tick; true while a new summon must be ignored
+ *   (an Outgoing_Throw is playing). A throw counts as not blocked.
+ */
+export interface ComboHook {
+  release(): boolean;
+  blocked(): boolean;
 }
 
 export interface PlaygroundOrchestrator {
@@ -373,6 +433,25 @@ export interface PlaygroundOrchestrator {
    * or without an active camera.
    */
   setActiveEffect(effect: ActiveEffectId): void;
+  /**
+   * Combo_Reset (M3.2 Requirement 6.2): returns the Fireball to neutral in
+   * Gesture_Mode, for a Match end, Next, Stop or a new Match. Sends nothing.
+   * No-op outside Gesture_Mode and after dispose.
+   */
+  resetCombo(): void;
+  /**
+   * Gesture_Tracking_Setting (M3.2 Requirement 7). No-op when unchanged and
+   * after dispose.
+   * - `false`: supersedes and cancels pending loads, releases every tracking
+   *   model, stops inference, drops the warm Face_Model and the gesture state
+   *   (tracked hands end through the normal routing) and, in Gesture_Mode,
+   *   performs a Combo_Reset and returns Ghost to neutral. The camera loop,
+   *   rendering and the Fallback_Controls keep working.
+   * - `true`: loads the Active_Effect's models only while a camera loop exists
+   *   (`running` or `paused`) and tracking has not failed; otherwise `start`
+   *   or `retryTracking` loads them later (Requirement 7.8).
+   */
+  setTrackingEnabled(enabled: boolean): void;
   /** Read-only view of the current effect contexts, for UI and tests. */
   getEffects(): EffectContexts;
   /**
@@ -430,16 +509,35 @@ export function fireballLockOf(context: FireballContext): GestureInput["fireball
  * - `shieldPose` → Shield, `victory` → Ghost, `hand-lost` → Fireball and Shield
  *   (the single `handLost` source; `drainExpiredHandIds` is not one).
  * Rejected actions leave the context unchanged.
+ *
+ * `options.mode === "gesture"` (Gesture_Mode, M3.2 design "Routing rules"):
+ * - Fireball actions use `COMBO_FIREBALL_TIMING` (the Combo_Recognizer);
+ * - a `victory` start is dropped while the Fireball is `summoned` or
+ *   `charging` (Requirement 4.2); a `victory` end is still routed so the
+ *   Ghost release latch stays consistent;
+ * - an idle `openPalm` start is dropped when `summonBlocked` is set
+ *   (Requirement 5.5).
+ * The default options keep the M1 behavior.
  */
+export interface GestureRoutingOptions {
+  readonly mode: "default" | "gesture";
+  readonly summonBlocked: boolean;
+}
+
+const DEFAULT_ROUTING: GestureRoutingOptions = Object.freeze({ mode: "default", summonBlocked: false });
+
 export function routeGestureEvents(
   effects: EffectContexts,
   step: GestureStepResult,
   lock: GestureInput["fireballLock"],
   fireballState: FireballContext["state"],
+  options: GestureRoutingOptions = DEFAULT_ROUTING,
 ): EffectContexts {
   let { fireball, ghost, shield } = effects;
+  const gestureMode = options.mode === "gesture";
+  const timing = gestureMode ? COMBO_FIREBALL_TIMING : M1_FIREBALL_TIMING;
   const toFireball = (action: FireballAction): void => {
-    fireball = reduceFireball(fireball, action).context;
+    fireball = reduceFireball(fireball, action, timing).context;
   };
   for (const e of step.events) {
     const now = e.now;
@@ -455,13 +553,18 @@ export function routeGestureEvents(
         shield = reduceShield(shield, { type: "gesture", pose: "shieldPose", handId: e.handId, phase, now }).context;
         break;
       case "victory":
+        if (gestureMode && phase === "start" && (fireball.state === "summoned" || fireball.state === "charging")) break;
         ghost = reduceGhost(ghost, { type: "gesture", pose: "victory", handId: e.handId, phase, now }).context;
         break;
       case "openPalm":
       case "fist": {
         const routed =
           lock === null
-            ? fireballState === "idle" && phase === "start" && e.pose === "openPalm" && e.handId === step.fireballCandidate
+            ? fireballState === "idle" &&
+              phase === "start" &&
+              e.pose === "openPalm" &&
+              e.handId === step.fireballCandidate &&
+              !(gestureMode && options.summonBlocked)
             : lock.sequenceKind === "gesture" && e.handId === lock.lockedHandId;
         if (routed) toFireball({ type: "gesture", pose: e.pose, handId: e.handId, phase, now });
         break;
@@ -498,6 +601,8 @@ const NEVER_REDUCED_MOTION = (): boolean => false;
 const NO_HANDS: GestureInput["hands"] = Object.freeze([]);
 const NO_MODELS: readonly TrackingModel[] = Object.freeze([]);
 const MODEL_ORDER: readonly TrackingModel[] = Object.freeze(["face", "hand"]);
+const HAND_ONLY: readonly TrackingModel[] = Object.freeze(["hand"]);
+const FACE_AND_HAND: readonly TrackingModel[] = MODEL_ORDER;
 
 /**
  * Models named by a load rejection, in `"face"`, `"hand"` order. Falls back to
@@ -546,6 +651,99 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   let fpsFrames = 0;
   // Set when the tracking stage threw; cleared by `retryTracking`, `stop` and `start`.
   let trackingFailed = false;
+  const combo = options.combo;
+  // Gesture_Mode: `combo.release()` reported a sent Fireball_Throw for the
+  // current `released` state; cleared when the Fireball leaves `released`.
+  let releaseSent = false;
+  // Gesture_Mode: `combo.blocked()`, read once per tick.
+  let summonBlocked = false;
+  // Gesture_Tracking_Setting (Requirement 7). The single gate of `loadModels`.
+  let trackingEnabled = options.trackingEnabled ?? true;
+  // Gesture_Mode: the first Ghost transform of the Camera_Session warmed the
+  // Face_Model; it stays loaded until `stop`, tracking off or leaving Gesture_Mode.
+  let faceWarm = false;
+
+  /**
+   * Models to keep loaded (design "Model loading and inference"): none while
+   * tracking is off; hand only in Gesture_Mode until `faceWarm`, then face and
+   * hand; `EFFECT_MODELS` for the other effects.
+   */
+  function loadedModelList(): readonly TrackingModel[] {
+    if (!trackingEnabled) return NO_MODELS;
+    if (activeEffect === "gesture") return faceWarm ? FACE_AND_HAND : HAND_ONLY;
+    return EFFECT_MODELS[activeEffect];
+  }
+
+  /**
+   * Models that run inference this tick: none after a tracking failure or
+   * with tracking off; in Gesture_Mode the face only while Ghost is
+   * transformed (Requirement 4.7).
+   */
+  function inferenceModelList(): readonly TrackingModel[] {
+    if (trackingFailed || !trackingEnabled) return NO_MODELS;
+    if (activeEffect === "gesture") return effects.ghost.state === "transformed" ? FACE_AND_HAND : HAND_ONLY;
+    return EFFECT_MODELS[activeEffect];
+  }
+
+  /**
+   * Face_Model warm-up (Requirement 4.5): the first Ghost transform in
+   * Gesture_Mode marks the face warm and loads it through `loadModels`. The
+   * load waits for `start` without a camera loop and for `retryTracking`
+   * after a tracking failure.
+   */
+  function warmFaceIfTransformed(): void {
+    if (faceWarm || !trackingEnabled || activeEffect !== "gesture" || effects.ghost.state !== "transformed") return;
+    faceWarm = true;
+    const phase = snapshot.phase;
+    if ((phase === "running" || phase === "paused") && !trackingFailed) loadModels();
+  }
+
+  /** Supersedes every in-flight load: its later resolution is ignored here and its task closed by the Tracking_Engine. */
+  function supersedeLoads(): void {
+    loadGeneration += 1;
+    tracking.cancelPendingLoads();
+  }
+
+  function routingOptions(): GestureRoutingOptions {
+    return activeEffect === "gesture" ? { mode: "gesture", summonBlocked } : DEFAULT_ROUTING;
+  }
+
+  /** Fireball timing of the Active_Effect: combo timing in Gesture_Mode, M1 timing otherwise. */
+  function fireballTiming(): FireballTiming {
+    return activeEffect === "gesture" ? COMBO_FIREBALL_TIMING : M1_FIREBALL_TIMING;
+  }
+
+  /** Combo_Reset (Requirement 6): Fireball back to idle without a Combo_Release. */
+  function resetFireball(now: number): void {
+    effects = { ...effects, fireball: reduceFireball(effects.fireball, { type: "reset", now }).context };
+    releaseSent = false;
+  }
+
+  /** `combo.blocked()` for this tick; false outside Gesture_Mode, without a hook or on a throw. */
+  function readSummonBlocked(): boolean {
+    if (activeEffect !== "gesture" || !combo) return false;
+    try {
+      return combo.blocked();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Release hook (design "Release path"): called once for a `charging` →
+   * `released` change in Gesture_Mode. A throw counts as "not sent".
+   */
+  function onComboRelease(): void {
+    if (!combo) {
+      releaseSent = false;
+      return;
+    }
+    try {
+      releaseSent = combo.release() === true;
+    } catch {
+      releaseSent = false;
+    }
+  }
 
   const renderHandSlots: MutableRenderHand[] = [];
   const renderInput: MutableRenderInput = {
@@ -574,6 +772,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     error: null,
     effectStates: effectStateNames(effects),
     fallback: evaluateFallbackValidity(activeEffect, effects, effectNow()),
+    trackingEnabled,
   });
 
   // Inputs of the last fallback evaluation; re-evaluated only when one changes.
@@ -681,10 +880,11 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     const fireballState = effects.fireball.state;
     const step = flushGesturesOnResume(gesture, engineEffectOf(activeEffect), now);
     gesture = step.state;
-    effects = routeGestureEvents(effects, step, lock, fireballState);
+    effects = routeGestureEvents(effects, step, lock, fireballState, routingOptions());
   }
 
   function resetEffects(now: number): void {
+    releaseSent = false;
     effects = {
       fireball: reduceFireball(effects.fireball, { type: "reset", now }).context,
       ghost: reduceGhost(effects.ghost, { type: "reset", reason: "cameraStopped", now }).context,
@@ -703,7 +903,15 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         fireball: reduceFireball(effects.fireball, { type: "reset", now }).context,
         shield: reduceShield(effects.shield, { type: "reset", reason: "effectChanged", now }).context,
       };
+    } else if (previous === "gesture") {
+      // Combo_Reset and Ghost back to neutral (M3.2 Requirement 1.5).
+      effects = {
+        ...effects,
+        fireball: reduceFireball(effects.fireball, { type: "reset", now }).context,
+        ghost: reduceGhost(effects.ghost, { type: "reset", reason: "effectDeactivated", now }).context,
+      };
     }
+    releaseSent = false;
     gesture = createGestureState();
   }
 
@@ -712,17 +920,23 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
    * nothing; `start` loads the rest. Never reports an error, since no task
    * instance is created.
    */
-  function releaseUnneededModels(effect: ActiveEffectId): void {
+  function releaseUnneededModels(): void {
     loadGeneration += 1;
     const loaded = tracking.getLoadedModels();
-    const keep = EFFECT_MODELS[effect].filter((m) => loaded.includes(m));
+    const keep = loadedModelList().filter((m) => loaded.includes(m));
     if (keep.length === loaded.length) return;
     tracking.setActiveModels(keep).then(refreshDelegates, () => undefined);
   }
 
+  /**
+   * The single load path (`start`, `retryTracking`, effect switch, Face_Model
+   * warm-up, camera restart, tracking on). Returns early while tracking is off,
+   * so no model loads then (Requirements 7.2, 7.8).
+   */
   function loadModels(): void {
+    if (!trackingEnabled) return;
     const generation = ++loadGeneration;
-    const required = EFFECT_MODELS[activeEffect];
+    const required = loadedModelList();
     const before = new Set(tracking.getLoadedModels());
     publish({ models: "loading", failedModels: NO_MODELS });
     tracking.setActiveModels(required).then(
@@ -755,6 +969,13 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     tracking.pause();
     render.pause();
     diagnostics.setCaptureState("paused");
+    if (activeEffect === "gesture") {
+      // Combo_Reset on the Paused_State (M3.2 Requirement 6.3).
+      const pausedNow = effectNow();
+      resetFireball(pausedNow);
+      publish({ phase: "paused", compositeMayBeFrozen: true, tracked: false, ...effectStatePatch(pausedNow) });
+      return;
+    }
     publish({ phase: "paused", compositeMayBeFrozen: true, tracked: false });
   }
 
@@ -789,8 +1010,18 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     renderInput.nowMs = now;
     renderInput.reducedMotion = reducedMotion();
     renderInput.face = face ? face.points : null;
-    renderInput.ghost = activeEffect === "ghost" ? effects.ghost : null;
-    renderInput.fireball = activeEffect === "spell" ? effects.fireball : null;
+    // Gesture_Mode draws Ghost too; without a tracked face (Face_Model still
+    // loading or face lost) the Ghost visual shows its face-loss presentation (Requirement 4.6).
+    renderInput.ghost = activeEffect === "ghost" || activeEffect === "gesture" ? effects.ghost : null;
+    if (activeEffect === "spell") {
+      renderInput.fireball = effects.fireball;
+    } else if (activeEffect === "gesture") {
+      // A sent Combo_Release hides the in-canvas projectile: the
+      // Cross_Screen_Animation is the only travelling Fireball (M3.2 Requirement 3.3).
+      renderInput.fireball = effects.fireball.state === "released" && releaseSent ? null : effects.fireball;
+    } else {
+      renderInput.fireball = null;
+    }
     renderInput.shield = activeEffect === "spell" ? effects.shield : null;
     return renderInput;
   }
@@ -823,7 +1054,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
    * Sets `stageHands` / `stageFace`. Not called after a tracking failure.
    */
   function trackingStage(source: HTMLVideoElement, now: number): void {
-    const models = EFFECT_MODELS[activeEffect];
+    const models = inferenceModelList();
     // Kept bounded; hand loss is dispatched from Gesture_Engine events only.
     tracking.drainExpiredHandIds();
     stageHands = models.includes("hand") ? tracking.getLatestHands().hands : NO_HANDS;
@@ -837,7 +1068,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       now,
     );
     gesture = step.state;
-    effects = routeGestureEvents(effects, step, lock, fireballState);
+    effects = routeGestureEvents(effects, step, lock, fireballState, routingOptions());
   }
 
   /**
@@ -864,7 +1095,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   }
 
   function tick(source: HTMLVideoElement): void {
-    const models = trackingFailed ? NO_MODELS : EFFECT_MODELS[activeEffect];
+    const models = inferenceModelList();
     const tier = getQualityTier(quality);
     inference.failed = false;
     inference.cause = undefined;
@@ -872,7 +1103,9 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     const now = t.now;
     diagnostics.recordTick(t, source.videoWidth, source.videoHeight);
 
-    if (!trackingFailed) {
+    summonBlocked = readSummonBlocked();
+    const fireballBefore = effects.fireball.state;
+    if (!trackingFailed && trackingEnabled) {
       // A throw from `enterTrackingFailed` itself propagates and stops the whole loop.
       if (inference.failed) {
         enterTrackingFailed(inference.cause, now);
@@ -886,10 +1119,15 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     }
     const hands = stageHands;
     const face = stageFace;
-    if (activeEffect === "spell") {
-      const ticked = reduceFireball(effects.fireball, { type: "tick", now }).context;
+    if (activeEffect === "gesture" && fireballBefore === "charging" && effects.fireball.state === "released") {
+      onComboRelease();
+    }
+    warmFaceIfTransformed();
+    if (activeEffect === "spell" || activeEffect === "gesture") {
+      const ticked = reduceFireball(effects.fireball, { type: "tick", now }, fireballTiming()).context;
       if (ticked !== effects.fireball) effects = { ...effects, fireball: ticked };
     }
+    if (effects.fireball.state !== "released") releaseSent = false;
 
     updateFps(now);
     applyQualityTier(now);
@@ -946,8 +1184,9 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     stop() {
       if (snapshot.phase === "disposed") return;
       cancelFrame();
-      loadGeneration += 1;
-      tracking.cancelPendingLoads();
+      supersedeLoads();
+      // The Face_Model warms again only on the next Camera_Session's first Ghost transform.
+      faceWarm = false;
       // Drops hand identities, smoothing history and published landmarks, so
       // a restart cannot see the old session's hands (Requirement 15.5).
       // `start` resumes it.
@@ -1029,22 +1268,73 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       if (phase === "disposed" || next === activeEffect) return;
       const previous = activeEffect;
       const switchedAt = effectNow();
+      if (previous === "gesture") {
+        // Leaving Gesture_Mode: a pending Face_Model warm-up is superseded
+        // and the warm face is released unless the next Effect needs it.
+        supersedeLoads();
+        faceWarm = false;
+      }
       resetEffectOnChange(previous, switchedAt);
       options.visuals?.activate(next);
       activeEffect = next;
       renderInput.activeEffect = engineEffectOf(next);
       publish({ activeEffect: next, tracked: false, ...effectStatePatch(switchedAt) });
       // After a tracking failure nothing is loaded until `retryTracking`.
-      if (phase === "idle" || trackingFailed) {
-        releaseUnneededModels(next);
+      // With tracking off nothing is loaded, and `loadModels` would return early.
+      if (phase === "idle" || trackingFailed || !trackingEnabled) {
+        releaseUnneededModels();
       } else {
         loadModels();
       }
     },
 
+    resetCombo() {
+      if (snapshot.phase === "disposed" || activeEffect !== "gesture") return;
+      const now = effectNow();
+      resetFireball(now);
+      publish(effectStatePatch(now));
+    },
+
+    setTrackingEnabled(enabled) {
+      const phase = snapshot.phase;
+      if (phase === "disposed" || enabled === trackingEnabled) return;
+      trackingEnabled = enabled;
+      if (enabled) {
+        publish({ trackingEnabled: true });
+        // Without a camera loop `start` loads; after a tracking failure `retryTracking` does.
+        if ((phase === "running" || phase === "paused") && !trackingFailed) loadModels();
+        return;
+      }
+      supersedeLoads();
+      // Closes every task instance now (the release runs before the call's first await).
+      tracking.setActiveModels(NO_MODELS).then(refreshDelegates, () => undefined);
+      faceWarm = false;
+      stageHands = NO_HANDS;
+      stageFace = null;
+      const now = effectNow();
+      // Tracked hands end through the normal routing, so a Gesture_Driven_Sequence
+      // ends and a gesture-raised Shield lowers as on hand loss; then the gesture state is empty.
+      flushGestures(now);
+      gesture = createGestureState();
+      if (activeEffect === "gesture") {
+        // Combo_Reset and Ghost back to neutral (Requirement 6.3).
+        resetFireball(now);
+        effects = { ...effects, ghost: reduceGhost(effects.ghost, { type: "reset", reason: "effectDeactivated", now }).context };
+      }
+      publish({
+        trackingEnabled: false,
+        models: "idle",
+        failedModels: NO_MODELS,
+        tracked: false,
+        ...effectStatePatch(now),
+      });
+    },
+
     retryTracking() {
       const phase = snapshot.phase;
       if (phase !== "running" && phase !== "paused") return false;
+      // Tracking off loads nothing; turning it on is the way back (Requirement 7.2).
+      if (!trackingEnabled) return false;
       if (!trackingFailed && snapshot.models !== "error") return false;
       if (trackingFailed) {
         trackingFailed = false;
@@ -1078,6 +1368,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       const result = applyFallback(effects, id, now);
       if (!result.accepted) return false;
       effects = result.effects;
+      warmFaceIfTransformed();
       publish(effectStatePatch(now));
       return true;
     },
@@ -1085,7 +1376,10 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     dispose() {
       if (snapshot.phase === "disposed") return;
       cancelFrame();
-      loadGeneration += 1;
+      // A load resolving after dispose is ignored here and closed by the
+      // Tracking_Engine; the engine owner releases the loaded models.
+      supersedeLoads();
+      faceWarm = false;
       video = null;
       publish({ phase: "disposed", tracked: false, compositeMayBeFrozen: false, pausedNotice: false });
       listeners.clear();

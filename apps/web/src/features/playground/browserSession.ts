@@ -16,7 +16,7 @@ import { createRenderEngine, type RenderEngine } from '../../engines/render/rend
 import { createGhostVisual } from '../../engines/render/effects/ghostVisual';
 import { createFireballVisual } from '../../engines/render/effects/fireballVisual';
 import { createShieldVisual } from '../../engines/render/effects/shieldVisual';
-import { createPlaygroundOrchestrator } from './orchestrator';
+import { createPlaygroundOrchestrator, type ComboHook } from './orchestrator';
 import type { ActiveEffectId } from './effects';
 import { createEffectVisualSwitcher } from './effectVisuals';
 import { createPlaygroundSession, type PlaygroundSession, type PlaygroundSessionView } from './playgroundSession';
@@ -31,6 +31,10 @@ export interface BrowserSessionOptions {
   readonly onVisualsError: () => void;
   /** Name used in teardown error logs, for example "Playground". */
   readonly label: string;
+  /** Initial Gesture_Tracking_Setting (M3.2 Requirement 7). Defaults to true. */
+  readonly trackingEnabled?: boolean;
+  /** Gesture_Mode release hook (M3.2 Requirement 3); absent for local-only releases. */
+  readonly combo?: ComboHook;
 }
 
 export interface BrowserSession {
@@ -55,6 +59,7 @@ export function createBrowserPlaygroundSession(options: BrowserSessionOptions): 
       none: [],
       ghost: [createGhostVisual],
       spell: [createFireballVisual, createShieldVisual],
+      gesture: [createGhostVisual, createFireballVisual],
     },
     options.onVisualsError,
   );
@@ -70,6 +75,8 @@ export function createBrowserPlaygroundSession(options: BrowserSessionOptions): 
     reducedMotion: () => reducedMotion.current,
     activeEffect: options.activeEffect,
     visuals,
+    trackingEnabled: options.trackingEnabled,
+    combo: options.combo,
   });
   const session = createPlaygroundSession({
     engines: { camera, tracking, render, visuals, orchestrator },

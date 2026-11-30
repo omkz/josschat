@@ -64,8 +64,11 @@ export interface InteractionSession {
   detach(): void;
   /** Chat_State gate; `false` clears both flights and their timers (R6.1). */
   setConnected(connected: boolean): void;
-  /** Sends one Fireball_Throw and starts one Outgoing_Throw when available (R3.4, R3.5). */
-  throwFireball(): void;
+  /**
+   * Sends one Fireball_Throw and starts one Outgoing_Throw when available (R3.4, R3.5).
+   * Returns true exactly when the throw was sent and the Outgoing_Throw started (M3.2 R3.7).
+   */
+  throwFireball(): boolean;
   /** Detaches the channel and cancels every timer. Idempotent (R6.3). */
   dispose(): void;
 }
@@ -427,19 +430,19 @@ export function createInteractionSession(options: InteractionSessionOptions): In
     },
 
     throwFireball() {
-      if (disposed || outgoing !== null || !snapshot.available || attached === null) return;
+      if (disposed || outgoing !== null || !snapshot.available || attached === null) return false;
       const { channel } = attached;
       if (statusFromReadyState(channel) !== 'open') {
         status = statusFromReadyState(channel);
         update();
-        return;
+        return false;
       }
       if (readBufferedAmount(channel) > MAX_BUFFERED_BYTES) {
         bufferBlocked = true;
         update();
-        return;
+        return false;
       }
-      if (lastSentEventId >= MAX_EVENT_ID) return;
+      if (lastSentEventId >= MAX_EVENT_ID) return false;
       lastSentEventId += 1;
       const message = serializeInteractionEvent({
         v: INTERACTION_PROTOCOL_VERSION,
@@ -453,12 +456,13 @@ export function createInteractionSession(options: InteractionSessionOptions): In
         // No Outgoing_Throw; the hint shows the send error (R7.3).
         sendFailed = true;
         update();
-        return;
+        return false;
       }
       sendFailed = false;
       bufferBlocked = readBufferedAmount(channel) > MAX_BUFFERED_BYTES;
       startOutgoing();
       update('sent');
+      return true;
     },
 
     dispose() {

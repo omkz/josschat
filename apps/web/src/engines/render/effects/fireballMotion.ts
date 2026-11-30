@@ -172,12 +172,12 @@ export function fireballFlightOpacity(t: number): number {
 }
 
 /**
- * Whether the Fireball visual should exist at all this tick. False when the
- * Spell is not the Active_Effect or no Fireball context is supplied; the
+ * Whether the Fireball visual should exist at all this tick. False when neither
+ * Spell nor Gesture_Mode is the Active_Effect or no Fireball context is supplied; the
  * visual then clears immediately (Requirement 9.12).
  */
 export function fireballVisualEnabled(activeEffect: RenderEffectId | null, fireball: FireballContext | null): fireball is FireballContext {
-  return activeEffect === "spell" && fireball !== null;
+  return (activeEffect === "spell" || activeEffect === "gesture") && fireball !== null;
 }
 
 /** Whether the flame core should be visible for this state (summoned, charging, released). */

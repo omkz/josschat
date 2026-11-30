@@ -16,7 +16,9 @@
  * durations independent of the render frame rate.
  *
  * Active_Effect gating (5.9). Only the poses of the Active_Effect are stepped:
- * Ghost uses `victory`; Spell uses `openPalm`, `fist` and `shieldPose`; `null`
+ * Ghost uses `victory`; Spell uses `openPalm`, `fist` and `shieldPose`;
+ * Gesture_Mode (`gesture`) uses `openPalm`, `fist` and `victory` but never
+ * `shieldPose` (M3.2 Requirement 1.2, 1.3); `null`
  * uses none. Holds of other poses are reset to inactive without events, because
  * the orchestrator resets the previous effect's reducers on a switch (7.3).
  *
@@ -120,7 +122,7 @@ export interface GestureInput {
   /** This tick's tracked hands (0-2), sorted by ascending `handId`, from Tracking_Engine. */
   readonly hands: readonly TrackedHandObservation[];
   readonly face: FaceLandmarks | null;
-  readonly activeEffect: "ghost" | "spell" | null;
+  readonly activeEffect: "ghost" | "spell" | "gesture" | null;
   /** The Fireball reducer's `context.state` after the previous tick. */
   readonly fireballState: FireballStateSnapshot;
   /**
@@ -170,9 +172,10 @@ export interface GestureEngine {
 }
 
 /** Poses whose handlers run for each Active_Effect (Requirement 5.9). */
-export const EFFECT_POSES: Readonly<Record<"ghost" | "spell" | "none", ReadonlySet<ScoredPose>>> = {
+export const EFFECT_POSES: Readonly<Record<"ghost" | "spell" | "gesture" | "none", ReadonlySet<ScoredPose>>> = {
   ghost: new Set<ScoredPose>(["victory"]),
   spell: new Set<ScoredPose>(["openPalm", "fist", "shieldPose"]),
+  gesture: new Set<ScoredPose>(["openPalm", "fist", "victory"]),
   none: new Set<ScoredPose>(),
 };
 
@@ -401,7 +404,7 @@ export function stepGestures(
   const sequenceActive = input.fireballState === "summoned" || input.fireballState === "charging";
   const lockedHandId = sequenceActive && lock?.sequenceKind === "gesture" ? lock.lockedHandId : null;
   const idleUnlocked = input.fireballState === "idle" && lock === null;
-  const summonPossible = idleUnlocked && input.activeEffect === "spell";
+  const summonPossible = idleUnlocked && (input.activeEffect === "spell" || input.activeEffect === "gesture");
 
   let perHand: Record<TrackedHandId, HandGestureState> | null = null;
   const writable = (): Record<TrackedHandId, HandGestureState> => (perHand ??= { ...state.perHand });

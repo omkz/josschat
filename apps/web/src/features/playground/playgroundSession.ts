@@ -92,6 +92,8 @@ export interface PlaygroundSessionEngines {
     | "setQualitySelection"
     | "dispatchFallback"
     | "retryTracking"
+    | "setTrackingEnabled"
+    | "resetCombo"
     | "dispose"
   > &
     Partial<Pick<PlaygroundOrchestrator, "setCameraSettings" | "diagnostics">>;
@@ -155,6 +157,10 @@ export interface PlaygroundSession {
   /** User-visible stop: releases tracks, the frame and task instances; GPU objects stay for a restart. */
   stopCamera(): void;
   selectEffect(effect: ActiveEffectId): void;
+  /** Gesture_Tracking_Setting (M3.2 Requirement 7); see `PlaygroundOrchestrator.setTrackingEnabled`. */
+  setTrackingEnabled(enabled: boolean): void;
+  /** Combo_Reset in Gesture_Mode (M3.2 Requirement 6.2); no-op otherwise. */
+  resetCombo(): void;
   /** Fallback_Control activation; returns whether the Action_Reducer accepted it (Requirement 11.7). */
   dispatchFallback(id: FallbackControlId): boolean;
   /** Retry control after a model-load error or a tracking failure (Requirements 4.9, 15.4); returns whether a retry started. */
@@ -296,6 +302,16 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
     selectEffect(effect) {
       if (disposed) return;
       orchestrator.setActiveEffect(effect);
+    },
+
+    setTrackingEnabled(enabled) {
+      if (disposed) return;
+      orchestrator.setTrackingEnabled(enabled);
+    },
+
+    resetCombo() {
+      if (disposed) return;
+      orchestrator.resetCombo();
     },
 
     dispatchFallback(id) {

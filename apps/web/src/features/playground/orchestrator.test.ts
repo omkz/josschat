@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GestureEvent, GestureStepResult } from "../../engines/gestures/gestureEngine";
-import { createFireballContext, FIREBALL, reduceFireball } from "../../engines/effects/fireball";
+import { COMBO, createFireballContext, FIREBALL, reduceFireball } from "../../engines/effects/fireball";
 import { GHOST } from "../../engines/effects/ghost";
 import { createShieldContext, reduceShield } from "../../engines/effects/shield";
 import { GESTURE } from "../../engines/gestures/constants";
@@ -27,6 +27,7 @@ import {
   fireballLockOf,
   routeGestureEvents,
   type ActiveEffectId,
+  type ComboHook,
   type OrchestratorRender,
   type OrchestratorTracking,
 } from "./orchestrator";
@@ -78,24 +79,46 @@ function createTracking(
     failLoad?: boolean | (() => boolean);
     throwOnProcess?: () => boolean;
     hands?: () => readonly ScriptedHand[];
+    /** Loads settle only on `resolveLoads()`, so a test can supersede one first. */
+    deferLoads?: boolean;
   } = {},
 ) {
   const loaded = new Set<TrackingModel>();
-  const calls = { pause: 0, resume: 0, processFrame: [] as TrackingModel[], cancelPendingLoads: 0 };
+  const calls = {
+    pause: 0,
+    resume: 0,
+    processFrame: [] as TrackingModel[],
+    cancelPendingLoads: 0,
+    setActiveModels: [] as (readonly TrackingModel[])[],
+    /** Models whose task a superseded load created and then closed. */
+    closed: [] as TrackingModel[],
+  };
   let paused = false;
+  // Like the real engine: each call and `cancelPendingLoads` invalidate the request token.
+  let token = 0;
+  const pendingLoads: (() => void)[] = [];
   // Like the real engine: hands are published by a hand inference and cleared by pause.
   let latestHands: TrackedHandObservation[] = [];
   const tracking: OrchestratorTracking = {
     async setActiveModels(models) {
+      calls.setActiveModels.push([...models]);
       const fail = typeof options.failLoad === "function" ? options.failLoad() : options.failLoad;
       // Like the real engine: unneeded models are released before the first await.
       for (const m of [...loaded]) if (!models.includes(m)) loaded.delete(m);
+      const mine = ++token;
+      if (options.deferLoads && models.length > 0) await new Promise<void>((resolve) => pendingLoads.push(resolve));
       if (fail) throw new ModelLoadError(models.map((model) => ({ model, cause: new Error("load failed") })));
+      if (mine !== token) {
+        // A stale resolution: the created task is closed, never registered.
+        for (const m of models) if (!loaded.has(m)) calls.closed.push(m);
+        return;
+      }
       for (const m of models) loaded.add(m);
     },
     getLoadedModels: () => (["face", "hand"] as TrackingModel[]).filter((m) => loaded.has(m)),
     cancelPendingLoads() {
       calls.cancelPendingLoads += 1;
+      token += 1;
     },
     processFrame(model, _video, timestampMs): ProcessFrameStatus {
       calls.processFrame.push(model);
@@ -126,7 +149,13 @@ function createTracking(
       paused = false;
     },
   };
-  return { tracking, calls };
+  return {
+    tracking,
+    calls,
+    resolveLoads() {
+      for (const resolve of pendingLoads.splice(0)) resolve();
+    },
+  };
 }
 
 function createRender(options: { throwOnRender?: () => boolean } = {}) {
@@ -135,6 +164,7 @@ function createRender(options: { throwOnRender?: () => boolean } = {}) {
     resume: 0,
     renders: [] as { nowMs: number; deltaMs: number }[],
     activeEffects: [] as (string | null)[],
+    fireballs: [] as (RenderInput["fireball"])[],
     tiers: [] as string[],
   };
   const render: OrchestratorRender = {
@@ -142,6 +172,7 @@ function createRender(options: { throwOnRender?: () => boolean } = {}) {
       if (options.throwOnRender?.()) throw new Error("render failed");
       calls.renders.push({ nowMs: input.nowMs, deltaMs });
       calls.activeEffects.push(input.activeEffect);
+      calls.fireballs.push(input.fireball);
     },
     pause() {
       calls.pause += 1;
@@ -171,12 +202,20 @@ function setup(
     throwOnRender?: () => boolean;
     hands?: () => readonly ScriptedHand[];
     activeEffect?: ActiveEffectId;
+    combo?: ComboHook;
+    trackingEnabled?: boolean;
+    deferLoads?: boolean;
   } = {},
 ) {
   let time = 1000;
   let hidden = options.hidden ?? false;
   const frames = createFrames();
-  const t = createTracking({ failLoad: options.failLoad, throwOnProcess: options.throwOnProcess, hands: options.hands });
+  const t = createTracking({
+    failLoad: options.failLoad,
+    throwOnProcess: options.throwOnProcess,
+    hands: options.hands,
+    deferLoads: options.deferLoads,
+  });
   const r = createRender({ throwOnRender: options.throwOnRender });
   const video = createVideo();
   const orchestrator = createPlaygroundOrchestrator({
@@ -186,11 +225,15 @@ function setup(
     now: () => time,
     isPageHidden: () => hidden,
     activeEffect: options.activeEffect,
+    combo: options.combo,
+    trackingEnabled: options.trackingEnabled,
   });
   return {
     orchestrator,
     frames,
     tracking: t.calls,
+    loadedModels: () => t.tracking.getLoadedModels(),
+    resolveLoads: t.resolveLoads,
     render: r.calls,
     video,
     /** Advances the clock and the video, then runs one animation frame. */
@@ -1188,5 +1231,205 @@ describe("struggling notice and manual tiers (13.6, 13.7; task 34.4)", () => {
     await flushPromises();
     for (let i = 0; i < 200; i++) s.frame(100);
     expect(s.orchestrator.getSnapshot()).toMatchObject({ qualityTier: "reducedEffects", qualityMode: "manual" });
+  });
+});
+
+describe("Gesture_Mode (M3.2)", () => {
+  /** Release hook stand-in: records calls and returns the scripted send result. */
+  function comboHook(sent: boolean) {
+    const hook = { releases: 0, isBlocked: false };
+    const combo: ComboHook = {
+      release: () => {
+        hook.releases += 1;
+        return sent;
+      },
+      blocked: () => hook.isBlocked,
+    };
+    return { hook, combo };
+  }
+  const hold = (s: ReturnType<typeof setup>, frames = HOLD_FRAMES) => {
+    for (let i = 0; i < frames; i++) s.frame();
+  };
+  /** Frames until the Gesture_Engine reports a hand gone for longer than the loss grace. */
+  const LOSS_FRAMES = Math.ceil(GESTURE.LOSS_GRACE_MS / 33) + 3;
+  /** Fist held past the Minimum_Charge before the release palm can start. */
+  const CHARGE_FRAMES = Math.ceil(COMBO.MIN_CHARGE_MS / 33) + 2;
+
+  async function performCombo(sent: boolean) {
+    let hands: ScriptedHand[] = [];
+    const { hook, combo } = comboHook(sent);
+    const s = setup({ activeEffect: "gesture", hands: () => hands, combo });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
+    hold(s);
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "summoned", lockedHandId: 1 });
+    hands = [{ handId: 1, points: handPoints(FIST) }];
+    hold(s, CHARGE_FRAMES);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("charging");
+    hands = [{ handId: 1, points: handPoints(OPEN_PALM) }];
+    for (let i = 0; i < HOLD_FRAMES && s.orchestrator.getEffects().fireball.state !== "released"; i++) s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("released");
+    return { s, hook };
+  }
+
+  it("calls combo.release once; a sent throw hides the in-canvas projectile while released", async () => {
+    const { s, hook } = await performCombo(true);
+    expect(hook.releases).toBe(1);
+    expect(s.render.fireballs.at(-1)).toBeNull();
+    s.frame();
+    expect(s.orchestrator.getEffects().fireball.state).toBe("released");
+    expect(s.render.fireballs.at(-1)).toBeNull();
+    // The held palm and the remaining flight call nothing again.
+    s.frame(FIREBALL.FLIGHT_DURATION_MS);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("cooldown");
+    expect(s.render.fireballs.at(-1)).toMatchObject({ state: "cooldown" });
+    expect(hook.releases).toBe(1);
+  });
+
+  it("keeps the local projectile when combo.release reports no send", async () => {
+    const { s, hook } = await performCombo(false);
+    expect(hook.releases).toBe(1);
+    expect(s.render.fireballs.at(-1)).toMatchObject({ state: "released" });
+  });
+
+  it("ignores Victory mid-combo, resets on hand loss and on resetCombo, and drops a summon while blocked", async () => {
+    let hands: ScriptedHand[] = [];
+    const { hook, combo } = comboHook(false);
+    const s = setup({ activeEffect: "gesture", hands: () => hands, combo });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    const palm = { handId: 1, points: handPoints(OPEN_PALM, 0.3) };
+    const victory = { handId: 2, points: handPoints(VICTORY, 0.7) };
+
+    hands = [palm];
+    hold(s);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("summoned");
+    hands = [palm, victory];
+    hold(s);
+    expect(s.orchestrator.getEffects().ghost).toMatchObject({ state: "neutral", victoryHands: [] });
+
+    // Combo_Reset on loss of the Locked_Hand.
+    hands = [victory];
+    hold(s, LOSS_FRAMES);
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "idle", lockedHandId: null });
+
+    // Combo_Reset through resetCombo (Match change).
+    hands = [];
+    hold(s, LOSS_FRAMES);
+    hands = [palm];
+    hold(s);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("summoned");
+    s.orchestrator.resetCombo();
+    expect(s.orchestrator.getEffects().fireball).toMatchObject({ state: "idle", sequenceKind: "none" });
+    expect(s.orchestrator.getSnapshot().effectStates.fireball).toBe("idle");
+
+    // summonBlocked (Outgoing_Throw playing) drops a new summon.
+    hands = [];
+    hold(s, LOSS_FRAMES);
+    hook.isBlocked = true;
+    hands = [palm];
+    hold(s);
+    expect(s.orchestrator.getEffects().fireball.state).toBe("idle");
+    expect(hook.releases).toBe(0);
+  });
+
+  it("warms the Face_Model on the first Ghost transform, keeps it while neutral and runs no face inference then", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ activeEffect: "gesture", hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    expect(s.loadedModels()).toEqual(["hand"]);
+
+    hands = [{ handId: 1, points: handPoints(VICTORY) }];
+    hold(s);
+    expect(s.orchestrator.getEffects().ghost.state).toBe("transformed");
+    await flushPromises();
+    expect(s.loadedModels()).toEqual(["face", "hand"]);
+    s.frame(100);
+    expect(s.tracking.processFrame).toContain("face");
+
+    // Release, wait out the toggle cooldown, toggle back to neutral.
+    hands = [];
+    hold(s, Math.ceil(GHOST.TOGGLE_COOLDOWN_MS / 33) + 2);
+    hands = [{ handId: 1, points: handPoints(VICTORY) }];
+    hold(s);
+    expect(s.orchestrator.getEffects().ghost.state).toBe("neutral");
+    await flushPromises();
+
+    s.tracking.processFrame.length = 0;
+    for (let i = 0; i < 10; i++) s.frame(100);
+    expect(s.loadedModels()).toEqual(["face", "hand"]);
+    expect(s.tracking.processFrame.length).toBeGreaterThan(0);
+    expect(s.tracking.processFrame).not.toContain("face");
+  });
+
+  it("closes a Face_Model load that resolves after tracking was turned off", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ activeEffect: "gesture", hands: () => hands, deferLoads: true });
+    s.orchestrator.start(s.video.element);
+    s.resolveLoads();
+    await flushPromises();
+    expect(s.loadedModels()).toEqual(["hand"]);
+
+    hands = [{ handId: 1, points: handPoints(VICTORY) }];
+    hold(s);
+    expect(s.orchestrator.getEffects().ghost.state).toBe("transformed");
+    expect(s.tracking.setActiveModels.at(-1)).toEqual(["face", "hand"]);
+
+    s.orchestrator.setTrackingEnabled(false);
+    expect(s.tracking.setActiveModels.at(-1)).toEqual([]);
+    s.resolveLoads();
+    await flushPromises();
+    expect(s.loadedModels()).toEqual([]);
+    expect(s.tracking.closed).toContain("face");
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ trackingEnabled: false, models: "idle" });
+    expect(s.orchestrator.getEffects().ghost.state).toBe("neutral");
+  });
+
+  it("with tracking off releases every model, runs no inference and loads nothing on any load path", async () => {
+    let hands: ScriptedHand[] = [];
+    const s = setup({ activeEffect: "gesture", hands: () => hands });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.frame();
+    expect(s.loadedModels()).toEqual(["hand"]);
+
+    s.orchestrator.setTrackingEnabled(false);
+    expect(s.tracking.setActiveModels.at(-1)).toEqual([]);
+    const calls = s.tracking.setActiveModels.length;
+    const inferences = s.tracking.processFrame.length;
+
+    expect(s.orchestrator.retryTracking()).toBe(false);
+    s.orchestrator.setActiveEffect("spell");
+    s.orchestrator.setActiveEffect("gesture");
+    hands = [{ handId: 1, points: handPoints(VICTORY) }];
+    hold(s);
+    expect(s.orchestrator.getEffects().ghost.state).toBe("neutral");
+    s.orchestrator.stop();
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    hold(s);
+
+    expect(s.tracking.setActiveModels.slice(calls).every((models) => models.length === 0)).toBe(true);
+    expect(s.loadedModels()).toEqual([]);
+    expect(s.tracking.processFrame).toHaveLength(inferences);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ phase: "running", trackingEnabled: false, models: "idle" });
+  });
+
+  it("loads nothing before start, whatever the setting", async () => {
+    const off = setup({ activeEffect: "gesture", trackingEnabled: false });
+    off.orchestrator.setTrackingEnabled(true);
+    const on = setup({ activeEffect: "gesture" });
+    on.orchestrator.setActiveEffect("ghost");
+    on.orchestrator.setTrackingEnabled(false);
+    on.orchestrator.setTrackingEnabled(true);
+    await flushPromises();
+    for (const s of [off, on]) {
+      // Only releases (`[]`) may happen; no model is requested.
+      expect(s.tracking.setActiveModels.every((models) => models.length === 0)).toBe(true);
+      expect(s.loadedModels()).toEqual([]);
+    }
+    expect(off.orchestrator.getSnapshot()).toMatchObject({ trackingEnabled: true, models: "idle" });
   });
 });

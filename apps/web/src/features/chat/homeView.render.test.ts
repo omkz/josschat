@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 /**
  * Home_View Control_Bar and Secondary_Panel states (M2.5 R5, R7; M2 R13.3, R9.8, R12.3) with a mock controller,
- * Guest_Mode isolation (M2.5 R1.8, R2) and the None default (M2.5 R8.1, R8.2).
+ * Guest_Mode isolation (M2.5 R1.8, R2), the Gesture_Mode default and Gesture_Tracking_Setting
+ * (M3.2 R1.1, R1.6, R6.2, R7.1, R7.5, R8.1).
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuthClient, Me } from '../auth/authClient';
+import type { OrchestratorSnapshot } from '../playground/orchestrator';
 import Home from './Home.svelte';
 import { mockLobby, NO_CONTROLS, uiState } from './homeView.fixture';
 
@@ -15,6 +17,7 @@ afterEach(() => {
   if (mounted) unmount(mounted);
   mounted = null;
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
 
 const me: Me = { user: { id: 'u1', email: 'tester@example.com' }, attestation: { current: true, termsVersion: 1 } };
@@ -34,8 +37,8 @@ function openSettings(): void {
   flushSync();
 }
 
-function setup() {
-  const lobby = mockLobby(uiState({ controls: { ...NO_CONTROLS, start: true, privacy: true } }));
+function setup(loop: Partial<OrchestratorSnapshot> = {}) {
+  const lobby = mockLobby(uiState({ controls: { ...NO_CONTROLS, start: true, privacy: true } }), loop);
   const auth = { getMe: vi.fn(), confirmAttestation: vi.fn(), signOut: vi.fn(async () => ({ kind: 'ok' as const })) };
   const navigate = vi.fn();
   const createLobby = vi.fn(lobby.factory);
@@ -45,8 +48,10 @@ function setup() {
 }
 
 /** Guest_Mode with a spy lobby factory and a no-op Playground session (MOCK: no camera or GPU). */
-function setupGuest(props: { notice?: 'session-unavailable'; getMe?: () => Promise<unknown> } = {}) {
-  const lobby = mockLobby();
+function setupGuest(
+  props: { notice?: 'session-unavailable'; getMe?: () => Promise<unknown>; loop?: Partial<OrchestratorSnapshot> } = {},
+) {
+  const lobby = mockLobby(uiState(), props.loop);
   const getUserMedia = vi.fn();
   Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
   const createLobby = vi.fn(lobby.factory);
@@ -185,26 +190,80 @@ describe('Home_View Guest_Mode', () => {
   });
 });
 
-describe('Home_Effect None default', () => {
-  function expectNoneSelected(): void {
+describe('Home_Effect Gesture_Mode default', () => {
+  // The mock snapshot mirrors what the real session reports for the requested effect.
+  const GESTURE_LOOP = { activeEffect: 'gesture' } as const;
+  function expectGestureSelected(): void {
     openSettings();
     const checked = document.querySelector<HTMLInputElement>('input[type="radio"]:checked');
-    expect(checked?.value).toBe('none');
+    expect(checked?.value).toBe('gesture');
+    // No combo or gesture instructions in Gesture_Mode (M3.2 R1.6).
+    expect(document.querySelector('#gesture-hint-heading')).toBeNull();
   }
-
-  it('starts on None in Tester_Mode without selecting a tracked effect', () => {
-    const { lobby, createLobby } = setup();
-    expect(createLobby).toHaveBeenCalledWith(expect.objectContaining({ activeEffect: 'none' }));
-    expectNoneSelected();
+  it('starts in Gesture_Mode in Tester_Mode without selecting another effect', () => {
+    const { lobby, createLobby } = setup(GESTURE_LOOP);
+    expect(createLobby).toHaveBeenCalledWith(expect.objectContaining({ activeEffect: 'gesture' }));
+    expectGestureSelected();
     expect(lobby.playground.selectEffect).not.toHaveBeenCalled();
     expect(lobby.playground.retryTracking).not.toHaveBeenCalled();
   });
-
-  it('starts on None in Guest_Mode without selecting a tracked effect', () => {
-    const { lobby, createPlayground } = setupGuest();
-    expect(createPlayground).toHaveBeenCalledWith(expect.objectContaining({ activeEffect: 'none' }));
-    expectNoneSelected();
+  it('starts in Gesture_Mode in Guest_Mode without selecting another effect', () => {
+    const { lobby, createPlayground } = setupGuest({ loop: GESTURE_LOOP });
+    expect(createPlayground).toHaveBeenCalledWith(expect.objectContaining({ activeEffect: 'gesture' }));
+    expectGestureSelected();
     expect(lobby.playground.selectEffect).not.toHaveBeenCalled();
     expect(lobby.playground.retryTracking).not.toHaveBeenCalled();
+  });
+});
+describe('Gesture_Tracking_Setting', () => {
+  function trackingSwitch(): HTMLButtonElement {
+    const el = document.querySelector<HTMLButtonElement>('[data-testid="gesture-tracking-switch"]');
+    if (!el) throw new Error('missing tracking switch');
+    return el;
+  }
+  it('defaults on for a fine pointer and toggles through setTrackingEnabled', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query !== '(pointer: coarse)' }));
+    const { lobby, createLobby } = setup();
+    expect(createLobby).toHaveBeenCalledWith(expect.objectContaining({ trackingEnabled: true }));
+    openSettings();
+    const toggle = trackingSwitch();
+    expect(toggle.getAttribute('role')).toBe('switch');
+    expect(toggle.textContent).toContain('Gesture tracking');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    toggle.click();
+    flushSync();
+    expect(lobby.playground.setTrackingEnabled).toHaveBeenLastCalledWith(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    toggle.click();
+    flushSync();
+    expect(lobby.playground.setTrackingEnabled).toHaveBeenLastCalledWith(true);
+  });
+  it('defaults off for a coarse pointer', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }));
+    setup();
+    openSettings();
+    expect(trackingSwitch().getAttribute('aria-checked')).toBe('false');
+  });
+  it('shows "Gesture tracking unavailable" after a model load failure', () => {
+    setup({ models: 'error', failedModels: ['hand'] });
+    openSettings();
+    expect(document.querySelector('[data-testid="tracking-unavailable"]')?.textContent?.trim()).toBe(
+      'Gesture tracking unavailable',
+    );
+    expect(trackingSwitch().getAttribute('aria-describedby')).toBe('tracking-unavailable');
+  });
+  it('hides the unavailable text while tracking works', () => {
+    setup({ models: 'ready' });
+    openSettings();
+    expect(document.querySelector('[data-testid="tracking-unavailable"]')).toBeNull();
+  });
+  it('resets the combo when the Match changes', () => {
+    const { lobby } = setup();
+    const before = vi.mocked(lobby.playground.resetCombo).mock.calls.length;
+    lobby.controller.publish(
+      uiState({ kind: 'connected', inMatch: true, media: { ...uiState().media, matchId: 'm-1' } }),
+    );
+    flushSync();
+    expect(vi.mocked(lobby.playground.resetCombo).mock.calls.length).toBeGreaterThan(before);
   });
 });

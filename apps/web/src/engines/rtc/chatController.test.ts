@@ -302,9 +302,13 @@ describe('chatController', () => {
     const first = nth(sessions, 0);
     first.emitState({ kind: 'connected' });
     expect(controller.snapshot.interaction.available).toBe(false);
+    expect(controller.throwFireball()).toBe(false);
     nth(channels, 0).open();
     expect(controller.snapshot.interaction.available).toBe(true);
     expect(nth(channels, 0).closeCalls).toBe(0);
+    expect(controller.throwFireball()).toBe(true);
+    // The Outgoing_Throw is still playing.
+    expect(controller.throwFireball()).toBe(false);
 
     // The first peer is replaced; a late channel from it must not reach the new session.
     signaling.receive({ v, type: 'partner-left', matchId: MATCH_A });
@@ -320,6 +324,24 @@ describe('chatController', () => {
     expect(stale.listeners.size).toBe(0);
     expect(nth(channels, 1).closeCalls).toBe(0);
     expect(controller.snapshot.interaction.available).toBe(true);
+
+    controller.dispose();
+    expect(controller.throwFireball()).toBe(false);
+  });
+
+  it('throwFireball returns false on a send error', () => {
+    const channel = new MockDataChannel();
+    channel.send = () => {
+      throw new Error('send failed');
+    };
+    const { controller, signaling, sessions } = setup(undefined, () => channel);
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    nth(sessions, 0).emitState({ kind: 'connected' });
+    channel.open();
+    expect(controller.snapshot.interaction.available).toBe(true);
+    expect(controller.throwFireball()).toBe(false);
+    expect(controller.snapshot.interaction.outgoing).toBeNull();
   });
 
   it('publishes plain UI state only when it changes', () => {

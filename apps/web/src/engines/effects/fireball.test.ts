@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  COMBO,
+  COMBO_FIREBALL_TIMING,
   FIREBALL,
+  M1_FIREBALL_TIMING,
   createFireballContext,
   reduceFireball,
   type FireballAction,
   type FireballContext,
+  type FireballTiming,
 } from "./fireball";
 
-function run(actions: FireballAction[], start: FireballContext = createFireballContext()): FireballContext {
-  return actions.reduce((ctx, action) => reduceFireball(ctx, action).context, start);
+function run(
+  actions: FireballAction[],
+  start: FireballContext = createFireballContext(),
+  timing: FireballTiming = M1_FIREBALL_TIMING,
+): FireballContext {
+  return actions.reduce((ctx, action) => reduceFireball(ctx, action, timing).context, start);
 }
 
 const palm = (handId: number, now: number): FireballAction => ({ type: "gesture", pose: "openPalm", phase: "start", handId, now });
@@ -230,5 +238,80 @@ describe("reduceFireball: Tracking_Loss, Manual_Sequence vs Gesture_Driven_Seque
       expect(ctx).toMatchObject({ sequenceKind: "manual", lockedHandId: null });
     }
     expect(FIREBALL.FALLBACK_ANCHOR).toEqual({ x: 0.5, y: 0.85 });
+  });
+});
+
+describe("reduceFireball: combo timing (M3.2 Requirements 2.3, 2.4, 5.2-5.4, 5.8)", () => {
+  const T = COMBO_FIREBALL_TIMING;
+  const combo = (ctx: FireballContext, action: FireballAction) => reduceFireball(ctx, action, T);
+  const comboRun = (actions: FireballAction[], start?: FireballContext) => run(actions, start, T);
+  const IDLE_AT_0 = createFireballContext();
+  const CHARGED_AT_100 = comboRun([palm(1, 0), fist(1, 100)]);
+
+  it("a full combo yields exactly one charging.release.gesture", () => {
+    const actions = [palm(1, 0), fist(1, 100), palm(1, 100 + COMBO.MIN_CHARGE_MS), palm(1, 600), tick(700)];
+    let ctx = IDLE_AT_0;
+    const rules = actions.map((action) => {
+      const r = combo(ctx, action);
+      ctx = r.context;
+      return r.rule;
+    });
+    expect(rules.filter((rule) => rule === "charging.release.gesture")).toHaveLength(1);
+    expect(rules.slice(0, 3)).toEqual(["idle.summon.gesture", "summoned.charge.gesture", "charging.release.gesture"]);
+    expect(ctx.state).toBe("released");
+  });
+
+  it("a release before the Minimum_Charge resets to idle", () => {
+    const r = combo(CHARGED_AT_100, palm(1, 100 + COMBO.MIN_CHARGE_MS - 1));
+    expect(r.rule).toBe("charging.release.early");
+    expect(r.context).toEqual({ state: "idle", lockedHandId: null, sequenceKind: "none", enteredAt: 499 });
+  });
+
+  it("resets on the summon timeout at 2000 ms and the charge timeout at 4000 ms", () => {
+    const summoned = comboRun([palm(1, 0)]);
+    expect(combo(summoned, tick(COMBO.SUMMON_TIMEOUT_MS - 1)).accepted).toBe(false);
+    expect(combo(summoned, tick(COMBO.SUMMON_TIMEOUT_MS))).toMatchObject({ rule: "summoned.timeout", context: { state: "idle" } });
+    expect(combo(CHARGED_AT_100, tick(100 + COMBO.CHARGE_TIMEOUT_MS - 1)).accepted).toBe(false);
+    expect(combo(CHARGED_AT_100, tick(100 + COMBO.CHARGE_TIMEOUT_MS))).toMatchObject({
+      rule: "charging.timeout",
+      context: { state: "idle", lockedHandId: null, sequenceKind: "none" },
+    });
+  });
+
+  it("rejects a new summon until 1500 ms after the release", () => {
+    const releaseAt = 600;
+    const released = comboRun([palm(1, releaseAt)], CHARGED_AT_100);
+    expect(released.state).toBe("released");
+    const cooldown = comboRun([tick(releaseAt + FIREBALL.FLIGHT_DURATION_MS)], released);
+    expect(cooldown.state).toBe("cooldown");
+    const justBefore = releaseAt + COMBO.COOLDOWN_MS - 1;
+    expect(combo(cooldown, palm(2, justBefore)).accepted).toBe(false);
+    expect(combo(cooldown, tick(justBefore)).accepted).toBe(false);
+    const idle = comboRun([tick(releaseAt + COMBO.COOLDOWN_MS)], cooldown);
+    expect(idle.state).toBe("idle");
+    expect(combo(idle, palm(2, releaseAt + COMBO.COOLDOWN_MS)).rule).toBe("idle.summon.gesture");
+  });
+
+  it("deadline first: a Fist after 2000 ms with no tick in between resets instead of charging", () => {
+    const r = combo(comboRun([palm(1, 0)]), fist(1, COMBO.SUMMON_TIMEOUT_MS));
+    expect(r.rule).toBe("summoned.timeout");
+    expect(r.context.state).toBe("idle");
+  });
+
+  it("deadline first: an Open_Palm after 4000 ms with no tick in between resets instead of releasing", () => {
+    const r = combo(CHARGED_AT_100, palm(1, 100 + COMBO.CHARGE_TIMEOUT_MS));
+    expect(r.rule).toBe("charging.timeout");
+    expect(r.context.state).toBe("idle");
+  });
+
+  it("M1 timing never applies the timeout or early-release rows", () => {
+    const late = 1e6;
+    const summoned = run([palm(1, 0)]);
+    expect(reduceFireball(summoned, tick(late)).accepted).toBe(false);
+    const charging = reduceFireball(summoned, fist(1, late));
+    expect(charging.rule).toBe("summoned.charge.gesture");
+    expect(reduceFireball(charging.context, tick(late * 2)).accepted).toBe(false);
+    expect(reduceFireball(charging.context, palm(1, late + 1)).rule).toBe("charging.release.gesture");
+    expect(reduceFireball(charging.context, palm(1, late * 3)).rule).toBe("charging.release.gesture");
   });
 });

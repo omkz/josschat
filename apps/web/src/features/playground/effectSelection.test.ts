@@ -4,7 +4,15 @@ import type { EffectVisual } from "../../engines/render/effectVisual";
 import type { MediaPipeVision } from "../../engines/tracking/mediapipeVision";
 import { createTrackingEngine, type TrackingModel } from "../../engines/tracking/trackingEngine";
 import { createEffectVisualSwitcher } from "./effectVisuals";
-import { EFFECT_DEFINITIONS, EFFECT_IDS, HOME_EFFECT_IDS, isActiveEffectId, type ActiveEffectId } from "./effects";
+import {
+  EFFECT_DEFINITIONS,
+  EFFECT_IDS,
+  HOME_DEFAULT_EFFECT,
+  HOME_EFFECT_IDS,
+  isActiveEffectId,
+  type ActiveEffectId,
+} from "./effects";
+import { describeEffectStates, FALLBACK_CONTROLS } from "./fallbackAvailability";
 import {
   createPlaygroundOrchestrator,
   type OrchestratorRender,
@@ -177,9 +185,23 @@ describe("effect definitions (7.1, 7.5)", () => {
   });
 });
 
+describe("Gesture_Mode effect (M3.2 1.1, 1.4, 1.6)", () => {
+  it("is the Home default, offered on Home only, with the hand model and no instructions", () => {
+    expect(HOME_DEFAULT_EFFECT).toBe("gesture");
+    expect(HOME_EFFECT_IDS[0]).toBe("gesture");
+    expect(EFFECT_IDS).toEqual(["ghost", "spell"]);
+    expect(EFFECT_DEFINITIONS.gesture.models).toEqual(["hand"]);
+    expect(EFFECT_DEFINITIONS.gesture.gestures).toEqual([]);
+    expect(FALLBACK_CONTROLS.gesture).toEqual([]);
+    expect(describeEffectStates("gesture", { ghost: "transformed", fireball: "charging", shield: "lowered" })).toBe(
+      "Gestures on.",
+    );
+  });
+});
+
 describe("None effect (M2.5 8.2, 8.5)", () => {
   it("is offered on Home only, with no models and no gestures", () => {
-    expect(HOME_EFFECT_IDS).toEqual(["none", "ghost", "spell"]);
+    expect(HOME_EFFECT_IDS).toEqual(["gesture", "none", "ghost", "spell"]);
     expect(EFFECT_DEFINITIONS.none.models).toEqual([]);
     expect(EFFECT_DEFINITIONS.none.gestures).toEqual([]);
   });
@@ -393,7 +415,7 @@ describe("effect visual switcher (7.3, 15.2)", () => {
     const errors: unknown[] = [];
     const switcher = createEffectVisualSwitcher(
       h.host,
-      { none: [], ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("fireball"), () => mockVisual("shield")] },
+      { none: [], ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("fireball"), () => mockVisual("shield")], gesture: [] },
       (e) => errors.push(e),
     );
     switcher.activate("spell");
@@ -415,7 +437,7 @@ describe("effect visual switcher (7.3, 15.2)", () => {
     const errors: unknown[] = [];
     const switcher = createEffectVisualSwitcher(
       h.host,
-      { none: [], ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("broken"), () => mockVisual("shield")] },
+      { none: [], ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("broken"), () => mockVisual("shield")], gesture: [] },
       (e) => errors.push(e),
     );
     switcher.activate("spell");

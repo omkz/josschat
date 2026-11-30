@@ -180,8 +180,11 @@ export interface ChatController {
   setMuted(muted: boolean): MediaControlResult;
   setCameraOff(cameraOff: boolean): Promise<MediaControlResult>;
   retryMic(): Promise<void>;
-  /** Sends one Fireball_Throw over the Interaction_Channel when available; otherwise a no-op. */
-  throwFireball(): void;
+  /**
+   * Sends one Fireball_Throw over the Interaction_Channel when available; otherwise a no-op.
+   * Returns true exactly when the throw was sent and an Outgoing_Throw started (M3.2 R3.7).
+   */
+  throwFireball(): boolean;
   /** Closes the peer and the socket, stops the outgoing tracks and clears timers. Idempotent. */
   dispose(): void;
 }
@@ -675,7 +678,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     retryMic: () => media.retryMic(),
     // Interaction traffic uses only the Interaction_Channel, never signaling or HTTP (R1.6).
     throwFireball() {
-      if (!disposed) interaction?.throwFireball();
+      if (disposed) return false;
+      return interaction?.throwFireball() ?? false;
     },
     dispose() {
       if (disposed) return;

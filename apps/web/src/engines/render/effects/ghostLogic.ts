@@ -108,9 +108,9 @@ export function easeInOut(t: number): number {
   return x * x * (3 - 2 * x);
 }
 
-/** 1 while Ghost is the Active_Effect and transformed, otherwise 0. */
+/** 1 while Ghost or Gesture_Mode is the Active_Effect and transformed, otherwise 0. */
 export function ghostTransitionTarget(activeEffect: RenderEffectId | null, ghost: GhostContext | null): 0 | 1 {
-  return activeEffect === "ghost" && ghost !== null && ghost.state === "transformed" ? 1 : 0;
+  return (activeEffect === "ghost" || activeEffect === "gesture") && ghost !== null && ghost.state === "transformed" ? 1 : 0;
 }
 
 /** Moves `current` linearly toward `target` so a full 0..1 change takes `durationMs`. */

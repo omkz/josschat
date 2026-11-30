@@ -65,6 +65,7 @@ export const FALLBACK_CONTROLS: Readonly<Record<ActiveEffectId, readonly Fallbac
     { id: "fireball.cancel", label: "Cancel fireball" },
     { id: "shield.toggle", label: "Toggle Shield" },
   ]),
+  gesture: Object.freeze<FallbackControlDefinition[]>([]),
 });
 
 export function isFallbackControlOf(effect: ActiveEffectId, id: FallbackControlId): boolean {
@@ -222,6 +223,8 @@ const FIREBALL_STATE_TEXT: Readonly<Record<FireballState, string>> = Object.free
 export function describeEffectStates(activeEffect: ActiveEffectId, states: EffectStateNames): string {
   if (activeEffect === "none") return "No effect.";
   if (activeEffect === "ghost") return `Ghost: ${states.ghost}.`;
+  // No combo or gesture instructions: the combo is a secret (M3.2 Requirement 1.6).
+  if (activeEffect === "gesture") return "Gestures on.";
   return `Fireball: ${FIREBALL_STATE_TEXT[states.fireball]}. Shield: ${states.shield}.`;
 }
 

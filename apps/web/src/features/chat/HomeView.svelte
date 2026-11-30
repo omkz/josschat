@@ -25,7 +25,7 @@
   import { describeCameraStatus } from '../playground/cameraStatus';
   import { describeCaptureStatus, LOOP_ERROR_MESSAGE } from '../playground/captureStatus';
   import { describeRenderError, RENDER_RETRY_LABEL } from '../playground/announcer';
-  import { HOME_EFFECT_IDS, type ActiveEffectId } from '../playground/effects';
+  import { HOME_DEFAULT_EFFECT, HOME_EFFECT_IDS, type ActiveEffectId } from '../playground/effects';
   import EffectPicker from '../playground/EffectPicker.svelte';
   import FallbackControls from '../playground/FallbackControls.svelte';
   import GestureHint from '../playground/GestureHint.svelte';
@@ -37,6 +37,7 @@
   } from '../playground/fallbackAvailability';
   import type { OrchestratorSnapshot } from '../playground/orchestrator';
   import { bindPageLifecycle } from '../playground/playgroundSession';
+  import { defaultGestureTracking } from '../playground/trackingPreference';
   import ChatControls from './ChatControls.svelte';
   import {
     describeMic,
@@ -44,6 +45,8 @@
     describeOutgoingVideo,
     describeThrowHint,
     formatElapsed,
+    GESTURE_TRACKING_LABEL,
+    GESTURE_TRACKING_UNAVAILABLE,
     GUEST_REMOTE_PLACEHOLDER,
     GUEST_STATUS_LABEL,
     PAUSED_IN_MATCH_NOTICE,
@@ -94,8 +97,15 @@
     headerNotice,
   }: Props = $props();
 
-  /** Every Home_View load starts on the plain camera (M2.5 R8.1, R8.6). */
-  const INITIAL_HOME_EFFECT: ActiveEffectId = 'none';
+  /** Every Home_View load starts in Gesture_Mode (M3.2 R1.1). */
+  const INITIAL_HOME_EFFECT: ActiveEffectId = HOME_DEFAULT_EFFECT;
+
+  /**
+   * Gesture_Tracking_Setting (M3.2 R7.1): on for a Desktop_Device, off for a
+   * Mobile_Device, kept for this page session only. Models still load only
+   * after the user starts the camera (R7.8).
+   */
+  let trackingEnabled = $state(defaultGestureTracking());
 
   const guest = untrack(() => mode === 'guest');
 
@@ -108,6 +118,8 @@
   function makeLobby(activeEffect: ActiveEffectId): HomeSession {
     const options: Omit<LobbySessionOptions, 'onSignedOut'> = {
       activeEffect,
+      // Read at creation time: the initial value, or the current setting on a restore.
+      trackingEnabled: untrack(() => trackingEnabled),
       view: {
         onCamera(state, error) {
           cameraState = state;
@@ -243,6 +255,13 @@
   const canRetryMic = $derived(ui.media.active && micError !== null);
   const effectActive = $derived(loop.activeEffect !== 'none');
   const throwHint = $derived(describeThrowHint(ui.kind, ui.interaction));
+  // M3.2 R7.5: model load failure or a tracking tick failure. Chat, video and the Throw_Button do not depend on it.
+  const trackingUnavailable = $derived(loop.models === 'error' || loop.error?.component === 'tracking');
+
+  function toggleTracking(): void {
+    trackingEnabled = !trackingEnabled;
+    lobby.playground.setTrackingEnabled(trackingEnabled);
+  }
 
   /** Ignored while aria-disabled; the Home_Effect is left unchanged (M3.1 R3.3, R3.6). */
   function throwFireball(): void {
@@ -301,6 +320,13 @@
       };
     }),
   );
+
+  // Combo_Reset on Match end, Next, Stop and a new Match (M3.2 R6.2).
+  $effect(() => {
+    void ui.media.matchId;
+    void ui.kind;
+    untrack(() => lobby.playground.resetCombo());
+  });
 
   $effect(() => {
     const video = videoEl;
@@ -611,11 +637,35 @@
           </ul>
         </section>
 
+        <!-- Gesture_Tracking_Setting in both modes (M3.2 R7.1, R7.5). -->
+        <section class="group" aria-labelledby="tracking-heading">
+          <h3 id="tracking-heading">Tracking</h3>
+          <button
+            type="button"
+            class="switch"
+            role="switch"
+            aria-checked={trackingEnabled}
+            aria-describedby={trackingUnavailable ? 'tracking-unavailable' : undefined}
+            data-testid="gesture-tracking-switch"
+            onclick={toggleTracking}
+          >
+            {GESTURE_TRACKING_LABEL}<span aria-hidden="true">: {trackingEnabled ? 'on' : 'off'}</span>
+          </button>
+          {#if trackingUnavailable}
+            <p class="hint alert" id="tracking-unavailable" data-testid="tracking-unavailable">
+              {GESTURE_TRACKING_UNAVAILABLE}
+            </p>
+          {/if}
+        </section>
+
         <section class="group effects" aria-labelledby="effects-heading">
           <h3 id="effects-heading">Effects <span class="tag">testing</span></h3>
           <EffectPicker ids={HOME_EFFECT_IDS} activeEffect={loop.activeEffect} onselect={selectEffect} />
           {#if effectActive}
-            <GestureHint effect={loop.activeEffect} />
+            <!-- Gesture_Mode shows no gesture or combo instructions (M3.2 R1.6). -->
+            {#if loop.activeEffect !== 'gesture'}
+              <GestureHint effect={loop.activeEffect} />
+            {/if}
             <FallbackControls
               controls={describeFallbackControls(loop.fallback, cameraState, loop.phase, renderAvailability)}
               stateLine={describeEffectStates(loop.activeEffect, loop.effectStates)}
