@@ -1,5 +1,5 @@
 /**
- * Entry decision for `/login` and `/chat` (R3.13). MOCK: `getMe` is a
+ * Entry decision for `/` and `/login` (R3.13, M2.5 R1). MOCK: `getMe` is a
  * labelled test fake returning canned results; no API_Server runs here.
  */
 import { describe, expect, it } from 'vitest';
@@ -11,32 +11,41 @@ const ME: Me = { user: { id: 'u1', email: 'tester@example.com' }, attestation: {
 /** MOCK auth client: only `getMe`, answering with a fixed result. */
 const mockAuth = (result: MeResult) => ({ getMe: async () => result });
 
-describe('resolveAuthEntry on /chat', () => {
-  it('shows the chat view to a signed-in Tester', async () => {
-    expect(await resolveAuthEntry('chat', mockAuth({ kind: 'ok', me: ME }))).toEqual({ view: 'chat', me: ME });
+describe('resolveAuthEntry on /', () => {
+  it('shows Home in Tester_Mode to a signed-in Tester', async () => {
+    expect(await resolveAuthEntry('home', mockAuth({ kind: 'ok', me: ME }))).toEqual({
+      view: 'home',
+      mode: 'tester',
+      me: ME,
+    });
   });
 
-  it('sends a guest to /login', async () => {
-    expect(await resolveAuthEntry('chat', mockAuth({ kind: 'unauthenticated' }))).toEqual({
-      view: 'login',
-      replacePath: '/login',
+  it('shows Home in Guest_Mode without a session', async () => {
+    expect(await resolveAuthEntry('home', mockAuth({ kind: 'unauthenticated' }))).toEqual({
+      view: 'home',
+      mode: 'guest',
     });
   });
 
   it.each<MeResult>([{ kind: 'network-error' }, { kind: 'unexpected-response', status: 502 }])(
-    'shows the unavailable state for %o',
+    'shows Guest_Mode with the session-unavailable notice for %o',
     async (result) => {
-      expect(await resolveAuthEntry('chat', mockAuth(result))).toEqual({ view: 'auth-unavailable' });
+      expect(await resolveAuthEntry('home', mockAuth(result))).toEqual({
+        view: 'home',
+        mode: 'guest',
+        notice: 'session-unavailable',
+      });
     },
   );
 });
 
 describe('resolveAuthEntry on /login', () => {
-  it('sends a signed-in Tester to /chat', async () => {
+  it('sends a signed-in Tester to / in place', async () => {
     expect(await resolveAuthEntry('login', mockAuth({ kind: 'ok', me: ME }))).toEqual({
-      view: 'chat',
+      view: 'home',
+      mode: 'tester',
       me: ME,
-      replacePath: '/chat',
+      replacePath: '/',
     });
   });
 

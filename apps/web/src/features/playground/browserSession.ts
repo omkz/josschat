@@ -52,6 +52,7 @@ export function createBrowserPlaygroundSession(options: BrowserSessionOptions): 
   const visuals = createEffectVisualSwitcher(
     render,
     {
+      none: [],
       ghost: [createGhostVisual],
       spell: [createFireballVisual, createShieldVisual],
     },

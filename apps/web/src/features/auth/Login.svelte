@@ -5,15 +5,16 @@
   client and are never logged.
 -->
 <script lang="ts">
+  import BrandHeader from '../../shared/components/BrandHeader.svelte';
   import { VIEW_PATHS } from '../../view';
   import type { AuthClient, SignInResult } from './authClient';
 
   let {
     auth,
-    onSignedIn = () => window.location.assign(VIEW_PATHS.chat),
+    onSignedIn = () => window.location.assign('/'),
   }: {
     auth: Pick<AuthClient, 'signIn'>;
-    /** Called after a successful sign-in. Defaults to a full navigation to `/chat`. */
+    /** Called after a successful sign-in. Defaults to a full navigation to `/` (M2.5 R1.6). */
     onSignedIn?: () => void;
   } = $props();
 
@@ -51,60 +52,67 @@
   }
 </script>
 
-<main class="login">
-  <h1>Sign in</h1>
-  <p class="intro">JossChat random chat is open to invited testers only. Use the credentials you received.</p>
+<div class="page">
+  <BrandHeader />
+  <main class="login">
+    <h1>Sign in</h1>
+    <p class="intro">JossChat random chat is open to invited testers only. Use the credentials you received.</p>
 
-  <form class="form" onsubmit={submit} novalidate>
-    <div class="field">
-      <label for="login-email">Email</label>
-      <input
-        id="login-email"
-        name="email"
-        type="email"
-        autocomplete="email"
-        inputmode="email"
-        autocapitalize="none"
-        spellcheck="false"
-        required
-        bind:value={email}
-        disabled={pending}
-        aria-invalid={error !== null}
-        aria-describedby="login-error"
-      />
-    </div>
-    <div class="field">
-      <label for="login-password">Password</label>
-      <input
-        id="login-password"
-        name="password"
-        type="password"
-        autocomplete="current-password"
-        required
-        bind:value={password}
-        disabled={pending}
-        aria-invalid={error !== null}
-        aria-describedby="login-error"
-      />
-    </div>
+    <form class="form" onsubmit={submit} novalidate>
+      <div class="field">
+        <label for="login-email">Email</label>
+        <input
+          id="login-email"
+          name="email"
+          type="email"
+          autocomplete="email"
+          inputmode="email"
+          autocapitalize="none"
+          spellcheck="false"
+          required
+          bind:value={email}
+          disabled={pending}
+          aria-invalid={error !== null}
+          aria-describedby="login-error"
+        />
+      </div>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <input
+          id="login-password"
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          required
+          bind:value={password}
+          disabled={pending}
+          aria-invalid={error !== null}
+          aria-describedby="login-error"
+        />
+      </div>
 
-    <p id="login-error" class="error" role="alert">{error ?? ''}</p>
+      <p id="login-error" class="error" role="alert">{error ?? ''}</p>
 
-    <!-- Disabled only while pending: browsers may hide autofilled values from script until a user gesture. -->
-    <button type="submit" disabled={pending} aria-busy={pending}>
-      {pending ? 'Signing in…' : 'Sign in'}
-    </button>
-  </form>
+      <!-- Disabled only while pending: browsers may hide autofilled values from script until a user gesture. -->
+      <button type="submit" disabled={pending} aria-busy={pending}>
+        {pending ? 'Signing in…' : 'Sign in'}
+      </button>
+    </form>
 
-  <a href={VIEW_PATHS.playground}>Try the playground without signing in</a>
-</main>
+    <a href={VIEW_PATHS.playground}>Try the playground without signing in</a>
+  </main>
+</div>
 
 <style>
+  .page {
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: grid;
+    grid-template-rows: auto 1fr;
+  }
   .login {
     width: 100%;
     max-width: 26rem;
-    min-height: 100vh;
-    min-height: 100dvh;
     margin-inline: auto;
     padding: var(--space-6) var(--space-4);
     display: grid;

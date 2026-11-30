@@ -256,7 +256,7 @@
 <main class="playground">
   <header>
     <h1>Playground</h1>
-    <a href={VIEW_PATHS.landing}>Back to start</a>
+    <a href={VIEW_PATHS.home}>Back to start</a>
   </header>
 
   <section class="preview" aria-label="Camera preview">
@@ -404,6 +404,11 @@
     min-height: 100dvh;
     margin-inline: auto;
     padding: var(--pg-pad);
+    /* viewport-fit=cover (index.html): keep content clear of notches and system bars. */
+    padding-top: max(var(--pg-pad), env(safe-area-inset-top));
+    padding-right: max(var(--pg-pad), env(safe-area-inset-right));
+    padding-bottom: max(var(--pg-pad), env(safe-area-inset-bottom));
+    padding-left: max(var(--pg-pad), env(safe-area-inset-left));
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:

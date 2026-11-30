@@ -4,7 +4,7 @@ import type { EffectVisual } from "../../engines/render/effectVisual";
 import type { MediaPipeVision } from "../../engines/tracking/mediapipeVision";
 import { createTrackingEngine, type TrackingModel } from "../../engines/tracking/trackingEngine";
 import { createEffectVisualSwitcher } from "./effectVisuals";
-import { EFFECT_DEFINITIONS, EFFECT_IDS, isActiveEffectId, type ActiveEffectId } from "./effects";
+import { EFFECT_DEFINITIONS, EFFECT_IDS, HOME_EFFECT_IDS, isActiveEffectId, type ActiveEffectId } from "./effects";
 import {
   createPlaygroundOrchestrator,
   type OrchestratorRender,
@@ -174,6 +174,39 @@ describe("effect definitions (7.1, 7.5)", () => {
     }
     expect(isActiveEffectId("spell")).toBe(true);
     expect(isActiveEffectId("none")).toBe(false);
+  });
+});
+
+describe("None effect (M2.5 8.2, 8.5)", () => {
+  it("is offered on Home only, with no models and no gestures", () => {
+    expect(HOME_EFFECT_IDS).toEqual(["none", "ghost", "spell"]);
+    expect(EFFECT_DEFINITIONS.none.models).toEqual([]);
+    expect(EFFECT_DEFINITIONS.none.gestures).toEqual([]);
+  });
+
+  it("loads no model, renders with a null effect, and Spell → None releases the hand task", async () => {
+    const s = setup("none");
+    await startLoaded(s);
+    s.frame();
+    expect(s.mock.creates).toHaveLength(0);
+    expect(s.tracking.getLoadedModels()).toEqual([]);
+    expect(s.render.at(-1)).toEqual({ activeEffect: null, ghost: null, fireball: null, shield: null });
+
+    s.orchestrator.setActiveEffect("spell");
+    await flushPromises();
+    s.mock.settleAll();
+    await flushPromises();
+    const [hand] = s.mock.tasks("hand");
+    s.frame();
+    expect(s.render.at(-1)!.activeEffect).toBe("spell");
+
+    s.orchestrator.setActiveEffect("none");
+    await flushPromises();
+    s.frame();
+    expect(hand!.closed).toBe(1);
+    expect(s.tracking.getLoadedModels()).toEqual([]);
+    expect(s.render.at(-1)).toEqual({ activeEffect: null, ghost: null, fireball: null, shield: null });
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ activeEffect: "none", models: "ready", tracked: false });
   });
 });
 
@@ -360,7 +393,7 @@ describe("effect visual switcher (7.3, 15.2)", () => {
     const errors: unknown[] = [];
     const switcher = createEffectVisualSwitcher(
       h.host,
-      { ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("fireball"), () => mockVisual("shield")] },
+      { none: [], ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("fireball"), () => mockVisual("shield")] },
       (e) => errors.push(e),
     );
     switcher.activate("spell");
@@ -382,7 +415,7 @@ describe("effect visual switcher (7.3, 15.2)", () => {
     const errors: unknown[] = [];
     const switcher = createEffectVisualSwitcher(
       h.host,
-      { ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("broken"), () => mockVisual("shield")] },
+      { none: [], ghost: [() => mockVisual("ghost")], spell: [() => mockVisual("broken"), () => mockVisual("shield")] },
       (e) => errors.push(e),
     );
     switcher.activate("spell");

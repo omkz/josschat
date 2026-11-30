@@ -182,6 +182,7 @@ export { DEFAULT_ACTIVE_EFFECT, type ActiveEffectId } from "./effects";
 
 /** Models each effect needs (Requirements 4.2, 5.9): Ghost uses the face mesh and the victory hand pose. */
 export const EFFECT_MODELS: Readonly<Record<ActiveEffectId, readonly TrackingModel[]>> = Object.freeze({
+  none: EFFECT_DEFINITIONS.none.models,
   ghost: EFFECT_DEFINITIONS.ghost.models,
   spell: EFFECT_DEFINITIONS.spell.models,
 });
@@ -480,7 +481,7 @@ interface MutableRenderHand {
 
 interface MutableRenderInput {
   nowMs: number;
-  activeEffect: ActiveEffectId | null;
+  activeEffect: Exclude<ActiveEffectId, "none"> | null;
   reducedMotion: boolean;
   face: readonly RenderLandmark[] | null;
   hands: RenderHand[];
@@ -489,6 +490,10 @@ interface MutableRenderInput {
   shield: ShieldContext | null;
 }
 
+/** The engines take null for "no effect" (M2.5 Requirement 8.2). */
+function engineEffectOf(effect: ActiveEffectId): Exclude<ActiveEffectId, "none"> | null {
+  return effect === "none" ? null : effect;
+}
 const NEVER_REDUCED_MOTION = (): boolean => false;
 const NO_HANDS: GestureInput["hands"] = Object.freeze([]);
 const NO_MODELS: readonly TrackingModel[] = Object.freeze([]);
@@ -545,7 +550,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   const renderHandSlots: MutableRenderHand[] = [];
   const renderInput: MutableRenderInput = {
     nowMs: 0,
-    activeEffect,
+    activeEffect: engineEffectOf(activeEffect),
     reducedMotion: false,
     face: null,
     hands: [],
@@ -674,7 +679,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   function flushGestures(now: number): void {
     const lock = fireballLockOf(effects.fireball);
     const fireballState = effects.fireball.state;
-    const step = flushGesturesOnResume(gesture, activeEffect, now);
+    const step = flushGesturesOnResume(gesture, engineEffectOf(activeEffect), now);
     gesture = step.state;
     effects = routeGestureEvents(effects, step, lock, fireballState);
   }
@@ -692,7 +697,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   function resetEffectOnChange(previous: ActiveEffectId, now: number): void {
     if (previous === "ghost") {
       effects = { ...effects, ghost: reduceGhost(effects.ghost, { type: "reset", reason: "effectDeactivated", now }).context };
-    } else {
+    } else if (previous === "spell") {
       effects = {
         ...effects,
         fireball: reduceFireball(effects.fireball, { type: "reset", now }).context,
@@ -828,7 +833,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     const frameAspect = source.videoWidth > 0 && source.videoHeight > 0 ? source.videoWidth / source.videoHeight : 1;
     const step = stepGestures(
       gesture,
-      { hands: stageHands, face: stageFace, activeEffect, fireballState, fireballLock: lock, frameAspect },
+      { hands: stageHands, face: stageFace, activeEffect: engineEffectOf(activeEffect), fireballState, fireballLock: lock, frameAspect },
       now,
     );
     gesture = step.state;
@@ -1027,7 +1032,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       resetEffectOnChange(previous, switchedAt);
       options.visuals?.activate(next);
       activeEffect = next;
-      renderInput.activeEffect = next;
+      renderInput.activeEffect = engineEffectOf(next);
       publish({ activeEffect: next, tracked: false, ...effectStatePatch(switchedAt) });
       // After a tracking failure nothing is loaded until `retryTracking`.
       if (phase === "idle" || trackingFailed) {

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Chat controls of the Lobby_Chat_View (R9.8, R10.5, R11.5, R12.3, R12.7,
-  // R13.3). Presentational: availability comes from the controller snapshot
+  // Control_Bar of the Home_View (M2.5 R5; M2 R9.8, R10.5, R12.3, R12.7).
+  // Presentational: availability comes from the controller snapshot
   // (`controlsFor` in chatMachine.ts) and every activation calls the
   // controller.
   //
@@ -10,18 +10,15 @@
   // activation (Start, for example) keeps keyboard focus. Click handlers ignore
   // activation while unavailable, and the chat machine rejects it as well.
   //
+  // The report and block steps follow the bar in the DOM (focus order: bar,
+  // then step, R10.3) and are placed above it by the grid.
+  //
   // The partner is never named: report and block target the Match by its
   // Match_ID only, inside the controller (R12.6, R15.4).
+  import type { Snippet } from 'svelte';
   import { REPORT_REASONS, type ReportReason } from '@josschat/shared';
   import type { ChatUiState } from '../../engines/rtc/chatController';
-  import {
-    describeMic,
-    describeMicError,
-    describeOutgoingVideo,
-    formatElapsed,
-    REPORT_NOTE,
-    REPORT_REASON_LABELS,
-  } from './chatText';
+  import { REPORT_NOTE, REPORT_REASON_LABELS } from './chatText';
   import type { ChatControlTarget } from './lobbySession';
 
   interface Props {
@@ -29,23 +26,24 @@
     controller: ChatControlTarget;
     /** Called instead of `controller.start()`; the view also starts the camera. Defaults to `controller.start()`. */
     onstart?: () => void;
+    /** Extra controls at the end of the bar, such as the Secondary_Panel toggle. */
+    trailing?: Snippet;
   }
 
-  let { ui, controller, onstart }: Props = $props();
+  let { ui, controller, onstart, trailing }: Props = $props();
 
   type Disclosure = 'report' | 'block' | null;
   let disclosure = $state<Disclosure>(null);
   let reason = $state<ReportReason | null>(null);
 
   const controls = $derived(ui.controls);
-  const micLine = $derived(describeMic(ui.media));
-  const videoLine = $derived(describeOutgoingVideo(ui.media));
-  const micError = $derived(describeMicError(ui.media));
-  const canRetryMic = $derived(ui.media.active && micError !== null);
   const reportEnabled = $derived(controls.report && ui.moderationPending === null);
   const blockEnabled = $derived(controls.block && ui.moderationPending === null);
   // The report/block target is the Current_Match, else the previous one (R12.9).
   const targetLabel = $derived(ui.inMatch ? 'partner' : 'previous partner');
+  // Primary_Action: "Next" while a Match exists, else "Start" (M2.5 R5.2).
+  const primaryIsNext = $derived(ui.inMatch);
+  const primaryEnabled = $derived(primaryIsNext ? controls.next : controls.start);
 
   // The report or block step closes when its action no longer applies.
   const openStep = $derived<Disclosure>(
@@ -62,6 +60,14 @@
   function start(): void {
     if (onstart) onstart();
     else controller.start();
+  }
+
+  function primary(): void {
+    if (primaryIsNext) {
+      if (controls.next) controller.next();
+    } else if (controls.start) {
+      start();
+    }
   }
 
   function toggleDisclosure(next: Exclude<Disclosure, null>): void {
@@ -88,113 +94,90 @@
   }
 </script>
 
-<section class="chat-controls panel" aria-labelledby="chat-heading" data-testid="chat-controls">
-  <h2 id="chat-heading" class="visually-hidden">Chat controls</h2>
+<section class="dock" aria-labelledby="chat-controls-heading" data-testid="chat-controls">
+  <h2 id="chat-controls-heading" class="visually-hidden">Chat controls</h2>
 
-  <!-- Current Chat_State in text at all times (R13.3). The live region lives in the view. -->
-  <div class="state" data-kind={ui.kind}>
-    <p class="state-line">
-      <span class="state-dot" aria-hidden="true"></span>
-      <span class="visually-hidden">Chat state:</span>
-      <span data-testid="chat-state">{ui.label}</span>
-      {#if ui.kind === 'searching'}
-        <span class="elapsed" data-testid="search-elapsed">
-          <span class="visually-hidden">Searching for</span>
-          {formatElapsed(ui.searchElapsedMs)}
-        </span>
-      {/if}
-    </p>
-    {#if ui.notice !== null}
-      <p class="notice" data-tone={ui.notice.tone} data-testid="chat-notice">{ui.notice.text}</p>
-    {/if}
-  </div>
-
-  <div class="row" role="group" aria-label="Matchmaking">
-    <button type="button" class="primary" aria-disabled={!controls.start} onclick={when(() => controls.start, start)}>
-      Start
-    </button>
-    <button type="button" aria-disabled={!controls.next} onclick={when(() => controls.next, () => controller.next())}>
-      Next
-    </button>
-    <button type="button" aria-disabled={!controls.stop} onclick={when(() => controls.stop, () => controller.stop())}>
-      Stop
-    </button>
-    {#if controls.reconnect}
-      <button type="button" class="primary" onclick={() => controller.reconnect()}>Reconnect here</button>
-    {/if}
-  </div>
-
-  <div class="row" role="group" aria-label="Your microphone and camera">
-    <button
-      type="button"
-      aria-pressed={ui.media.muted}
-      aria-disabled={!controls.mute}
-      onclick={when(() => controls.mute, () => controller.setMuted(!ui.media.muted))}
-    >
-      {ui.media.muted ? 'Unmute' : 'Mute'}
-    </button>
-    <button
-      type="button"
-      aria-pressed={ui.media.cameraOff}
-      aria-disabled={!controls.camera}
-      onclick={when(() => controls.camera, () => void controller.setCameraOff(!ui.media.cameraOff))}
-    >
-      {ui.media.cameraOff ? 'Turn camera on' : 'Turn camera off'}
-    </button>
-  </div>
-
-  <!-- Microphone and camera state at all times (R11.5). -->
-  <ul class="media-status">
-    <li data-tone={micLine.tone} data-testid="mic-state">{micLine.label}</li>
-    <li data-tone={videoLine.tone} data-testid="video-state">{videoLine.label}</li>
-  </ul>
-
-  {#if micError !== null}
-    <div class="alert" data-testid="mic-error">
-      <p id="mic-error-text">{micError}</p>
+  <div class="bar">
+    <div class="group media" role="group" aria-label="Your microphone and camera">
       <button
         type="button"
-        aria-describedby="mic-error-text"
-        aria-disabled={!canRetryMic}
-        onclick={when(() => canRetryMic, () => void controller.retryMic())}
+        class="icon"
+        aria-pressed={ui.media.muted}
+        aria-disabled={!controls.mute}
+        onclick={when(() => controls.mute, () => controller.setMuted(!ui.media.muted))}
       >
-        Retry microphone
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+          {#if ui.media.muted}<path class="slash" d="M4 4l16 16" />{/if}
+        </svg>
+        <span class="visually-hidden">{ui.media.muted ? 'Unmute microphone' : 'Mute microphone'}</span>
+      </button>
+      <button
+        type="button"
+        class="icon"
+        aria-pressed={ui.media.cameraOff}
+        aria-disabled={!controls.camera}
+        onclick={when(() => controls.camera, () => void controller.setCameraOff(!ui.media.cameraOff))}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <rect x="3" y="6" width="13" height="12" rx="2.5" />
+          <path d="M16 10.5l5-3v9l-5-3" />
+          {#if ui.media.cameraOff}<path class="slash" d="M4 4l16 16" />{/if}
+        </svg>
+        <span class="visually-hidden">{ui.media.cameraOff ? 'Turn camera on' : 'Turn camera off'}</span>
       </button>
     </div>
-  {/if}
 
-  <div class="row" role="group" aria-label="Safety">
-    <button
-      type="button"
-      aria-disabled={!reportEnabled}
-      aria-expanded={openStep === 'report'}
-      onclick={when(() => reportEnabled, () => toggleDisclosure('report'))}
-    >
-      {ui.moderationPending === 'report' ? 'Sending report…' : `Report ${targetLabel}`}
-    </button>
-    <button
-      type="button"
-      aria-disabled={!blockEnabled}
-      aria-expanded={openStep === 'block'}
-      onclick={when(() => blockEnabled, () => toggleDisclosure('block'))}
-    >
-      {ui.moderationPending === 'block' ? 'Blocking…' : `Block ${targetLabel}`}
-    </button>
+    <div class="primary-slot">
+      {#if controls.reconnect}
+        <button type="button" class="primary" onclick={() => controller.reconnect()}>Reconnect here</button>
+      {:else}
+        <button type="button" class="primary" aria-disabled={!primaryEnabled} onclick={primary}>
+          {primaryIsNext ? 'Next' : 'Start'}
+        </button>
+      {/if}
+    </div>
+
+    <div class="group safety" role="group" aria-label="Chat and safety">
+      <button type="button" aria-disabled={!controls.stop} onclick={when(() => controls.stop, () => controller.stop())}>
+        Stop
+      </button>
+      <button
+        type="button"
+        aria-disabled={!reportEnabled}
+        aria-expanded={openStep === 'report'}
+        onclick={when(() => reportEnabled, () => toggleDisclosure('report'))}
+      >
+        {#if ui.moderationPending === 'report'}Sending report…{:else}Report<span class="visually-hidden">{` ${targetLabel}`}</span>{/if}
+      </button>
+      <button
+        type="button"
+        aria-disabled={!blockEnabled}
+        aria-expanded={openStep === 'block'}
+        onclick={when(() => blockEnabled, () => toggleDisclosure('block'))}
+      >
+        {#if ui.moderationPending === 'block'}Blocking…{:else}Block<span class="visually-hidden">{` ${targetLabel}`}</span>{/if}
+      </button>
+      {@render trailing?.()}
+    </div>
   </div>
 
   {#if openStep === 'report'}
     <fieldset class="step" id="report-step">
       <legend>Why are you reporting your {targetLabel}?</legend>
-      {#each REPORT_REASONS as id, index (id)}
-        <label class="reason">
-          {#if index === 0}
-            <input type="radio" name="report-reason" value={id} bind:group={reason} {@attach focusOnMount} />
-          {:else}
-            <input type="radio" name="report-reason" value={id} bind:group={reason} />
-          {/if}
-          <span>{REPORT_REASON_LABELS[id]}</span>
-        </label>
-      {/each}
+      <div class="reasons">
+        {#each REPORT_REASONS as id, index (id)}
+          <label class="reason">
+            {#if index === 0}
+              <input type="radio" name="report-reason" value={id} bind:group={reason} {@attach focusOnMount} />
+            {:else}
+              <input type="radio" name="report-reason" value={id} bind:group={reason} />
+            {/if}
+            <span>{REPORT_REASON_LABELS[id]}</span>
+          </label>
+        {/each}
+      </div>
       <p class="hint" id="report-note">{REPORT_NOTE} You will not be matched with this person again.</p>
       <div class="row">
         <button
@@ -218,133 +201,189 @@
       </div>
     </div>
   {/if}
-
-  <!-- Privacy_Mode indicator and toggle; changeable only in idle (R9.8). -->
-  <div class="privacy">
-    <button
-      type="button"
-      role="switch"
-      aria-checked={ui.privacyMode}
-      aria-disabled={!controls.privacy}
-      aria-describedby="privacy-hint"
-      onclick={when(() => controls.privacy, () => controller.setPrivacy(!ui.privacyMode))}
-    >
-      Privacy mode: {ui.privacyMode ? 'on' : 'off'}
-    </button>
-    <p class="hint" id="privacy-hint" data-testid="privacy-state">
-      {ui.privacyMode
-        ? 'Relay only: your partner does not see your IP address. Connecting may take longer.'
-        : 'Direct connections allowed when possible.'}
-      {#if !controls.privacy}You can change this only when you are not searching or chatting.{/if}
-    </p>
-  </div>
 </section>
 
 <style>
-  .panel {
+  /* Bar first in the DOM, step drawn above it. */
+  .dock {
+    container-type: inline-size;
     display: grid;
-    gap: var(--space-3);
-    align-content: start;
-    padding: var(--space-4);
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
+    grid-template-areas:
+      'step'
+      'bar';
+    min-width: 0;
   }
 
-  .state {
-    --tone: var(--color-text-muted);
-    border-left: 3px solid var(--tone);
-    padding-left: var(--space-3);
+  .bar {
+    grid-area: bar;
+    min-height: var(--control-bar-height);
     display: grid;
-    gap: var(--space-1);
-  }
-
-  .state[data-kind='searching'],
-  .state[data-kind='connecting'],
-  .state[data-kind='reconnecting'] {
-    --tone: var(--color-pending);
-  }
-
-  .state[data-kind='connected'] {
-    --tone: var(--color-ok);
-  }
-
-  .state[data-kind='error'],
-  .state[data-kind='replaced'] {
-    --tone: var(--color-error);
-  }
-
-  .state-line {
-    display: flex;
-    flex-wrap: wrap;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'media primary'
+      'safety safety';
     align-items: center;
     gap: var(--space-2);
-    font-weight: var(--font-weight-strong);
-  }
-
-  .state-dot {
-    width: 0.6rem;
-    height: 0.6rem;
-    border-radius: 50%;
-    background: var(--tone);
-  }
-
-  .elapsed {
-    color: var(--color-text-muted);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .notice {
-    color: var(--color-text-muted);
-  }
-
-  .notice[data-tone='error'] {
-    color: var(--color-error);
-  }
-
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-  }
-
-  .media-status {
-    display: grid;
-    gap: var(--space-1);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-  }
-
-  .media-status li[data-tone='error'] {
-    color: var(--color-error);
-  }
-
-  .alert {
-    display: grid;
-    gap: var(--space-2);
-    justify-items: start;
     padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--color-error);
-    border-radius: var(--radius-md);
-    color: var(--color-error);
   }
 
+  /* One row once the bar has room for every control (sized by the bar, not the viewport, so an open side panel counts). */
+  @container (min-width: 36rem) {
+    .bar {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas: 'media primary safety';
+      gap: var(--space-3);
+    }
+
+    .primary-slot {
+      justify-items: center;
+    }
+
+    .primary-slot .primary {
+      min-width: 9rem;
+    }
+  }
+
+  /* Wide: Start/Next centred in the bar. */
+  @container (min-width: 48rem) {
+    .bar {
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    }
+
+    .safety {
+      justify-content: flex-end;
+    }
+
+    .primary-slot .primary {
+      min-width: 11rem;
+    }
+  }
+
+  .group {
+    display: flex;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .media {
+    grid-area: media;
+  }
+
+  .primary-slot {
+    grid-area: primary;
+    display: grid;
+  }
+
+  .safety {
+    grid-area: safety;
+  }
+
+  /* Narrow: Stop, Report, Block share the second row; the trailing toggle keeps its size. */
+  @container (max-width: 35.999rem) {
+    .safety > button:not(.icon) {
+      flex: 1 1 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  button {
+    min-height: var(--target-min);
+    min-width: var(--target-min);
+    padding: var(--space-2) var(--space-3);
+    color: var(--color-text);
+    background: rgb(255 255 255 / 0.04);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease;
+  }
+
+  button:hover:not([aria-disabled='true']) {
+    background: rgb(255 255 255 / 0.08);
+  }
+
+  .bar button:not(.primary) {
+    border-color: var(--color-border);
+  }
+
+  button.icon {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    width: var(--target-min);
+  }
+
+  svg {
+    width: 1.375rem;
+    height: 1.375rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  button.icon[aria-pressed='true'] {
+    border-color: var(--color-accent);
+    background: var(--color-selected);
+  }
+
+  button.primary {
+    padding-inline: var(--space-5);
+    background: var(--color-accent);
+    border: 1px solid var(--color-accent);
+    color: var(--color-on-accent);
+    font-weight: var(--font-weight-strong);
+    box-shadow: 0 0.25rem 1.25rem -0.4rem rgb(168 139 255 / 0.7);
+  }
+
+  button.primary:hover:not([aria-disabled='true']) {
+    background: var(--color-accent);
+    filter: brightness(1.08);
+  }
+
+  button[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  button:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  /* Report and block steps: a strip directly above the bar; scrolls inside so the stage stays visible. */
   .step {
+    grid-area: step;
     display: grid;
     gap: var(--space-2);
-    margin: 0;
+    margin: 0 var(--space-3);
     padding: var(--space-3);
+    max-height: 40vh;
+    max-height: 40dvh;
+    overflow-y: auto;
+    background: var(--color-surface);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--panel-radius);
     min-width: 0;
   }
 
   legend {
-    padding: 0 var(--space-1);
+    float: left;
+    width: 100%;
+    padding: 0;
     font-weight: var(--font-weight-strong);
+  }
+
+  .reasons {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    column-gap: var(--space-3);
   }
 
   .reason {
@@ -359,6 +398,7 @@
     width: 1.25rem;
     height: 1.25rem;
     margin: 0;
+    flex: none;
     accent-color: var(--color-accent);
   }
 
@@ -372,44 +412,18 @@
     font-size: var(--font-size-sm);
   }
 
-  .privacy {
-    display: grid;
-    gap: var(--space-1);
-    justify-items: start;
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
   }
 
-  button {
-    min-height: var(--target-min);
-    min-width: var(--target-min);
-    padding: var(--space-2) var(--space-4);
-    color: var(--color-text);
-    background: transparent;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    cursor: pointer;
+  .step button {
+    border-color: var(--color-border);
   }
 
-  button.primary {
-    background: var(--color-accent);
+  .step button.primary {
     border-color: var(--color-accent);
-    color: var(--color-on-accent);
-    font-weight: var(--font-weight-strong);
-  }
-
-  button[aria-pressed='true'],
-  button[aria-checked='true'] {
-    border-color: var(--color-accent);
-    background: var(--color-selected);
-  }
-
-  button[aria-disabled='true'] {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  button:focus-visible {
-    outline: var(--focus-ring-width) solid var(--focus-ring-color);
-    outline-offset: var(--focus-ring-offset);
   }
 
   .visually-hidden {

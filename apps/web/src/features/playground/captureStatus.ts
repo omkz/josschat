@@ -14,11 +14,14 @@ import type { TrackingModel } from "../../engines/tracking/trackingEngine";
 import type { ActiveEffectId, LoopPhase, OrchestratorSnapshot } from "./orchestrator";
 
 export const EFFECT_LABELS: Readonly<Record<ActiveEffectId, string>> = Object.freeze({
+  none: EFFECT_DEFINITIONS.none.label,
   ghost: EFFECT_DEFINITIONS.ghost.label,
   spell: EFFECT_DEFINITIONS.spell.label,
 });
 
 const TRACKING_SUBJECT: Readonly<Record<ActiveEffectId, string>> = Object.freeze({
+  // Unused: the None effect runs no tracking and reports "Tracking off." instead.
+  none: "",
   ghost: "Face",
   spell: "Hand",
 });
@@ -64,6 +67,7 @@ export function describeTracking(
   const subject = TRACKING_SUBJECT[snapshot.activeEffect];
   if (snapshot.phase === "idle" || snapshot.phase === "disposed") return null;
   if (snapshot.phase === "paused") return "Tracking paused.";
+  if (snapshot.activeEffect === "none") return "Tracking off.";
   if (snapshot.phase === "error" || snapshot.error?.component === "tracking") return "Tracking stopped.";
   switch (snapshot.models) {
     case "idle":

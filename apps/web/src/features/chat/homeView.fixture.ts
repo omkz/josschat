@@ -1,5 +1,5 @@
 /**
- * Test double for the Lobby_Chat_View render tests: a labelled mock controller
+ * Test double for the Home_View render tests: a labelled mock controller
  * and a no-op Playground session. Used only by `*.render.test.ts`; never
  * imported by app code.
  */
@@ -75,7 +75,7 @@ export function mockLobby(initial: ChatUiState = uiState()): MockLobby {
       for (const listener of listeners) listener(state);
     },
   };
-  const loop = { phase: 'idle', activeEffect: 'ghost', compositeMayBeFrozen: false, pausedNotice: false, error: null };
+  const loop = { phase: 'idle', activeEffect: 'none', compositeMayBeFrozen: false, pausedNotice: false, error: null };
   const playground: LobbyPlayground = {
     connect: vi.fn(),
     startCamera: vi.fn(),

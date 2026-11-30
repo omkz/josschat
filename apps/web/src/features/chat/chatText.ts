@@ -110,6 +110,13 @@ export function remotePlaceholder(kind: ChatStateKind): string {
   }
 }
 
+/** Guest_Mode Connection_Status and Remote_Panel placeholder (M2.5 R2.3, R6.1). */
+export const GUEST_STATUS_LABEL = 'Not signed in';
+export const GUEST_REMOTE_PLACEHOLDER = 'Sign in to meet people';
+
+/** Session read failed at `/` (M2.5 R1.8). */
+export const SESSION_UNAVAILABLE_NOTICE = 'Sign-in status unavailable';
+
 /** `m:ss` search time for the searching Chat_State (R6.8). */
 export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));

@@ -61,6 +61,24 @@ export interface LobbySession {
 
 export type LobbySessionFactory = (options: LobbySessionOptions) => LobbySession;
 
+/** Home_View mode (M2.5): local preview only, or matchmaking and chat for an Eligible_Tester. */
+export type HomeMode = 'guest' | 'tester';
+
+export type GuestPlaygroundOptions = Omit<LobbySessionOptions, 'onSignedOut'>;
+
+/** Guest_Mode builds only a Playground session: no chat controller, socket, peer or microphone (M2.5 R2.2). */
+export type GuestPlaygroundFactory = (options: GuestPlaygroundOptions) => LobbyPlayground;
+
+export const createGuestPlayground: GuestPlaygroundFactory = (options) =>
+  createBrowserPlaygroundSession({
+    activeEffect: options.activeEffect,
+    view: options.view,
+    getVideo: options.getVideo,
+    getCanvas: options.getCanvas,
+    onVisualsError: options.onVisualsError,
+    label: 'Home',
+  }).session;
+
 export const createLobbySession: LobbySessionFactory = (options) => {
   const { session, render } = createBrowserPlaygroundSession({
     activeEffect: options.activeEffect,

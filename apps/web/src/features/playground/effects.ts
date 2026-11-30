@@ -12,7 +12,7 @@
  */
 import type { TrackingModel } from "../../engines/tracking/trackingEngine";
 
-export type ActiveEffectId = "ghost" | "spell";
+export type ActiveEffectId = "none" | "ghost" | "spell";
 
 export interface GestureHintEntry {
   /** What to do with the hand, for example "Hold a victory sign"; null for a control-only action. */
@@ -41,6 +41,14 @@ function define(definition: EffectDefinition): EffectDefinition {
 }
 
 export const EFFECT_DEFINITIONS: Readonly<Record<ActiveEffectId, EffectDefinition>> = Object.freeze({
+  // Plain camera frame: no visuals, no tracking model, no gestures (M2.5 Requirement 8.2).
+  none: define({
+    id: "none",
+    label: "None",
+    description: "Show your camera without an effect.",
+    models: [],
+    gestures: [],
+  }),
   ghost: define({
     id: "ghost",
     label: "Ghost",
@@ -73,6 +81,8 @@ export const EFFECT_DEFINITIONS: Readonly<Record<ActiveEffectId, EffectDefinitio
 
 /** Picker order (Requirement 7.1). */
 export const EFFECT_IDS: readonly ActiveEffectId[] = Object.freeze(["ghost", "spell"]);
+/** Home_View Effect_Testing_Section order (M2.5 Requirement 8.3). */
+export const HOME_EFFECT_IDS: readonly ActiveEffectId[] = Object.freeze(["none", "ghost", "spell"]);
 
 export const DEFAULT_ACTIVE_EFFECT: ActiveEffectId = "spell";
 

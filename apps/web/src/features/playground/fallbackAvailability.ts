@@ -53,6 +53,7 @@ export interface FallbackControlDefinition {
 
 /** One control per gesture-driven action of each Effect, in gesture-hint order (Requirement 11.1). */
 export const FALLBACK_CONTROLS: Readonly<Record<ActiveEffectId, readonly FallbackControlDefinition[]>> = Object.freeze({
+  none: Object.freeze<FallbackControlDefinition[]>([]),
   ghost: Object.freeze<FallbackControlDefinition[]>([
     { id: "ghost.toggle", label: "Toggle Ghost" },
     { id: "ghost.returnToNeutral", label: "Return to neutral" },
@@ -219,6 +220,7 @@ const FIREBALL_STATE_TEXT: Readonly<Record<FireballState, string>> = Object.free
 
 /** One-line state summary for the Active_Effect, for example "Fireball: charging. Shield: lowered." */
 export function describeEffectStates(activeEffect: ActiveEffectId, states: EffectStateNames): string {
+  if (activeEffect === "none") return "No effect.";
   if (activeEffect === "ghost") return `Ghost: ${states.ghost}.`;
   return `Fireball: ${FIREBALL_STATE_TEXT[states.fireball]}. Shield: ${states.shield}.`;
 }

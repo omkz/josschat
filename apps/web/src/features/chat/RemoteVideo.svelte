@@ -101,13 +101,16 @@
 </section>
 
 <style>
+  /* Fills its Video_Stage cell; same panel treatment as the Local_Panel (M2.5 R4.3). */
   .remote {
     position: relative;
-    aspect-ratio: 4 / 3;
     width: 100%;
-    background: var(--color-preview-backdrop);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    background: var(--panel-bg);
+    border: var(--panel-border);
+    border-radius: var(--panel-radius);
     overflow: hidden;
     display: grid;
     place-items: center;
@@ -128,6 +131,7 @@
 
   .placeholder {
     position: relative;
+    max-width: 22rem;
     color: var(--color-text-muted);
     padding: var(--space-4);
     text-align: center;
@@ -138,7 +142,8 @@
     display: grid;
     gap: var(--space-2);
     justify-items: center;
-    padding: var(--space-4);
+    max-width: calc(100% - 2 * var(--space-3));
+    padding: var(--space-3) var(--space-4);
     background: var(--color-bg);
     border-radius: var(--radius-md);
     text-align: center;

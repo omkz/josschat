@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+/**
+ * Home_View Control_Bar and Secondary_Panel states (M2.5 R5, R7; M2 R13.3, R9.8, R12.3) with a mock controller,
+ * Guest_Mode isolation (M2.5 R1.8, R2) and the None default (M2.5 R8.1, R8.2).
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AuthClient, Me } from '../auth/authClient';
+import Home from './Home.svelte';
+import { mockLobby, NO_CONTROLS, uiState } from './homeView.fixture';
+
+let mounted: ReturnType<typeof mount> | null = null;
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  document.body.innerHTML = '';
+});
+
+const me: Me = { user: { id: 'u1', email: 'tester@example.com' }, attestation: { current: true, termsVersion: 1 } };
+
+function findButton(name: string): HTMLButtonElement | undefined {
+  return [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name);
+}
+
+function buttonNamed(name: string): HTMLButtonElement {
+  const found = findButton(name);
+  if (!found) throw new Error(`missing button "${name}"`);
+  return found;
+}
+
+function openSettings(): void {
+  buttonNamed('Settings').click();
+  flushSync();
+}
+
+function setup() {
+  const lobby = mockLobby(uiState({ controls: { ...NO_CONTROLS, start: true, privacy: true } }));
+  const auth = { getMe: vi.fn(), confirmAttestation: vi.fn(), signOut: vi.fn(async () => ({ kind: 'ok' as const })) };
+  const navigate = vi.fn();
+  const createLobby = vi.fn(lobby.factory);
+  mounted = mount(Home, { target: document.body, props: { mode: 'tester', me, auth, createLobby, navigate } });
+  flushSync();
+  return { lobby, auth, navigate, createLobby };
+}
+
+/** Guest_Mode with a spy lobby factory and a no-op Playground session (MOCK: no camera or GPU). */
+function setupGuest(props: { notice?: 'session-unavailable'; getMe?: () => Promise<unknown> } = {}) {
+  const lobby = mockLobby();
+  const getUserMedia = vi.fn();
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
+  const createLobby = vi.fn(lobby.factory);
+  const createPlayground = vi.fn(() => lobby.playground);
+  const auth = {
+    getMe: vi.fn(props.getMe ?? (async () => ({ kind: 'unauthenticated' }))),
+    confirmAttestation: vi.fn(),
+    signOut: vi.fn(),
+  } as unknown as Pick<AuthClient, 'getMe' | 'confirmAttestation' | 'signOut'>;
+  const navigate = vi.fn();
+  mounted = mount(Home, {
+    target: document.body,
+    props: { mode: 'guest', notice: props.notice, auth, createLobby, createPlayground, navigate },
+  });
+  flushSync();
+  return { lobby, createLobby, createPlayground, getUserMedia, navigate, auth };
+}
+
+describe('Home_View controls', () => {
+  it('connects on mount and disables controls per the controller snapshot', () => {
+    const { lobby } = setup();
+    expect(lobby.controller.connect).toHaveBeenCalledOnce();
+    expect(lobby.playground.connect).toHaveBeenCalledOnce();
+    expect(document.querySelector('[data-testid="chat-state"]')?.textContent).toBe('Ready');
+    // One Primary_Action: "Start" outside a Match.
+    expect(buttonNamed('Start').getAttribute('aria-disabled')).toBe('false');
+    expect(findButton('Next')).toBeUndefined();
+    expect(buttonNamed('Stop').getAttribute('aria-disabled')).toBe('true');
+    expect(buttonNamed('Mute microphone').getAttribute('aria-pressed')).toBe('false');
+    expect(document.body.textContent).not.toContain('Reconnect here');
+
+    // Privacy_Mode lives in the Secondary_Panel, closed by default.
+    expect(findButton('Privacy mode: off')).toBeUndefined();
+    expect(buttonNamed('Settings').getAttribute('aria-expanded')).toBe('false');
+    openSettings();
+    expect(buttonNamed('Settings').getAttribute('aria-expanded')).toBe('true');
+    expect(buttonNamed('Privacy mode: off').getAttribute('aria-disabled')).toBe('false');
+
+    // Disabled controls ignore activation.
+    buttonNamed('Stop').click();
+    expect(lobby.controller.stop).not.toHaveBeenCalled();
+    buttonNamed('Start').click();
+    expect(lobby.playground.startCamera).toHaveBeenCalledOnce();
+    expect(lobby.controller.start).toHaveBeenCalledOnce();
+  });
+
+  it('follows a connected state, offers report reasons with labels and shows reconnect when replaced', () => {
+    const { lobby } = setup();
+    lobby.controller.publish(
+      uiState({
+        kind: 'connected',
+        label: 'Connected',
+        inMatch: true,
+        controls: { ...NO_CONTROLS, next: true, stop: true, mute: true, camera: true, report: true, block: true },
+      }),
+    );
+    flushSync();
+    // The Primary_Action reads "Next" during a Match.
+    expect(findButton('Start')).toBeUndefined();
+    expect(buttonNamed('Next').getAttribute('aria-disabled')).toBe('false');
+    buttonNamed('Next').click();
+    expect(lobby.controller.next).toHaveBeenCalledOnce();
+    openSettings();
+    expect(buttonNamed('Privacy mode: off').getAttribute('aria-disabled')).toBe('true');
+
+    buttonNamed('Report partner').click();
+    flushSync();
+    expect(document.body.textContent).toContain('Harassment or bullying');
+    const harassment = document.querySelector<HTMLInputElement>('input[value="harassment"]');
+    harassment?.click();
+    flushSync();
+    buttonNamed('Send report').click();
+    expect(lobby.controller.report).toHaveBeenCalledWith('harassment');
+
+    lobby.controller.publish(uiState({ kind: 'replaced', label: 'Open in another tab', controls: { ...NO_CONTROLS, reconnect: true } }));
+    flushSync();
+    buttonNamed('Reconnect here').click();
+    expect(lobby.controller.reconnect).toHaveBeenCalledOnce();
+  });
+
+  it('disposes the controller before the session on sign-out and opens the Login_View', async () => {
+    const { lobby, auth, navigate } = setup();
+    openSettings();
+    buttonNamed('Sign out').click();
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/login'));
+    expect(auth.signOut).toHaveBeenCalledOnce();
+    expect(lobby.controller.dispose).toHaveBeenCalledOnce();
+    expect(lobby.playground.dispose).toHaveBeenCalledOnce();
+    const controllerOrder = vi.mocked(lobby.controller.dispose).mock.invocationCallOrder[0]!;
+    const sessionOrder = vi.mocked(lobby.playground.dispose).mock.invocationCallOrder[0]!;
+    expect(controllerOrder).toBeLessThan(sessionOrder);
+  });
+});
+
+describe('Home_View Guest_Mode', () => {
+  it('builds only the Playground session, never the chat controller or a microphone request', () => {
+    const { lobby, createLobby, createPlayground, getUserMedia, navigate } = setupGuest();
+    expect(createLobby).not.toHaveBeenCalled();
+    expect(createPlayground).toHaveBeenCalledOnce();
+    expect(lobby.playground.connect).toHaveBeenCalledOnce();
+    expect(document.querySelector('.home')?.getAttribute('data-mode')).toBe('guest');
+    expect(document.querySelector('[data-testid="remote-video"]')?.textContent).toContain('Sign in to meet people');
+
+    // Stop, Report and Block are unavailable; the camera control starts the local preview.
+    for (const name of ['Stop', 'Report', 'Block']) {
+      const control = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(name));
+      expect(control?.getAttribute('aria-disabled')).toBe('true');
+    }
+    buttonNamed('Turn camera on').click();
+    expect(lobby.playground.startCamera).toHaveBeenCalledOnce();
+
+    // Tester-only sections are absent from the Secondary_Panel.
+    openSettings();
+    expect(findButton('Privacy mode: off')).toBeUndefined();
+    expect(findButton('Sign out')).toBeUndefined();
+
+    // Start stops the camera and opens the Login_View.
+    buttonNamed('Start').click();
+    expect(lobby.playground.stopCamera).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenCalledWith('/login');
+    expect(createLobby).not.toHaveBeenCalled();
+    expect(getUserMedia).not.toHaveBeenCalledWith(expect.objectContaining({ audio: expect.anything() }));
+  });
+
+  it('shows the sign-in status notice and re-reads the session on Retry', async () => {
+    const { createLobby, auth } = setupGuest({
+      notice: 'session-unavailable',
+      getMe: async () => ({ kind: 'ok', me }),
+    });
+    expect(document.querySelector('[data-testid="session-notice"]')?.textContent).toContain('Sign-in status unavailable');
+    buttonNamed('Retry').click();
+    await vi.waitFor(() => expect(createLobby).toHaveBeenCalledOnce());
+    expect(auth.getMe).toHaveBeenCalledOnce();
+    expect(document.querySelector('.home')?.getAttribute('data-mode')).toBe('tester');
+    expect(document.querySelector('[data-testid="session-notice"]')).toBeNull();
+  });
+});
+
+describe('Home_Effect None default', () => {
+  function expectNoneSelected(): void {
+    openSettings();
+    const checked = document.querySelector<HTMLInputElement>('input[type="radio"]:checked');
+    expect(checked?.value).toBe('none');
+  }
+
+  it('starts on None in Tester_Mode without selecting a tracked effect', () => {
+    const { lobby, createLobby } = setup();
+    expect(createLobby).toHaveBeenCalledWith(expect.objectContaining({ activeEffect: 'none' }));
+    expectNoneSelected();
+    expect(lobby.playground.selectEffect).not.toHaveBeenCalled();
+    expect(lobby.playground.retryTracking).not.toHaveBeenCalled();
+  });
+
+  it('starts on None in Guest_Mode without selecting a tracked effect', () => {
+    const { lobby, createPlayground } = setupGuest();
+    expect(createPlayground).toHaveBeenCalledWith(expect.objectContaining({ activeEffect: 'none' }));
+    expectNoneSelected();
+    expect(lobby.playground.selectEffect).not.toHaveBeenCalled();
+    expect(lobby.playground.retryTracking).not.toHaveBeenCalled();
+  });
+});

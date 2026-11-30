@@ -130,11 +130,18 @@ function createTracking(
 }
 
 function createRender(options: { throwOnRender?: () => boolean } = {}) {
-  const calls = { pause: 0, resume: 0, renders: [] as { nowMs: number; deltaMs: number }[], tiers: [] as string[] };
+  const calls = {
+    pause: 0,
+    resume: 0,
+    renders: [] as { nowMs: number; deltaMs: number }[],
+    activeEffects: [] as (string | null)[],
+    tiers: [] as string[],
+  };
   const render: OrchestratorRender = {
     render(input: RenderInput, deltaMs: number) {
       if (options.throwOnRender?.()) throw new Error("render failed");
       calls.renders.push({ nowMs: input.nowMs, deltaMs });
+      calls.activeEffects.push(input.activeEffect);
     },
     pause() {
       calls.pause += 1;
@@ -239,6 +246,34 @@ describe("single animation-frame loop (6.2, design Runtime loop ownership)", () 
     s.frame();
     s.frame(5000);
     expect(s.render.renders.at(-1)!.deltaMs).toBe(RENDER_TIMING.MAX_DELTA_MS);
+  });
+});
+
+describe("None effect (M2.5 8.2, 8.5)", () => {
+  it("runs no inference and passes a null effect to the engines, also after switching back from Spell", async () => {
+    const palm = { handId: 1, points: Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 })) };
+    const s = setup({ activeEffect: "none", hands: () => [palm] });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.frame();
+    s.frame();
+    expect(s.tracking.processFrame).toEqual([]);
+    expect(s.render.activeEffects).toEqual([null, null]);
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ activeEffect: "none", models: "ready", tracked: false });
+
+    s.orchestrator.setActiveEffect("spell");
+    await flushPromises();
+    s.frame();
+    expect(s.render.activeEffects.at(-1)).toBe("spell");
+    expect(s.tracking.processFrame.length).toBeGreaterThan(0);
+
+    s.orchestrator.setActiveEffect("none");
+    await flushPromises();
+    const inferences = s.tracking.processFrame.length;
+    s.frame();
+    expect(s.tracking.processFrame).toHaveLength(inferences);
+    expect(s.render.activeEffects.at(-1)).toBeNull();
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ activeEffect: "none", tracked: false });
   });
 });
 

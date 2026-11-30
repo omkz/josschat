@@ -9,9 +9,11 @@
     /** Active_Effect from the orchestrator snapshot. */
     activeEffect: ActiveEffectId;
     onselect: (effect: ActiveEffectId) => void;
+    /** Offered effects in order. Defaults to the Playground list; the Home_View passes `HOME_EFFECT_IDS`. */
+    ids?: readonly ActiveEffectId[];
   }
 
-  let { activeEffect, onselect }: Props = $props();
+  let { activeEffect, onselect, ids = EFFECT_IDS }: Props = $props();
 
   let pickerEl = $state<HTMLFieldSetElement | null>(null);
 
@@ -36,7 +38,7 @@
 <!-- Native radio group: Tab reaches the group, arrow keys move and select (Requirement 7.6). -->
 <fieldset class="effect-picker" bind:this={pickerEl}>
   <legend class="visually-hidden">Choose one effect</legend>
-  {#each EFFECT_IDS as id (id)}
+  {#each ids as id (id)}
     {@const effect = EFFECT_DEFINITIONS[id]}
     <label class="effect-option">
       <input

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-/** Attestation gate and its ordering in the Chat view (R4.1 to R4.3). */
+/** Attestation gate and its ordering in the Home entry (M2 R4.1 to R4.3; M2.5 R3). */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AttestationResult, AuthClient, Me } from '../auth/authClient';
 import AttestationGate from './AttestationGate.svelte';
-import Chat from './Chat.svelte';
-import { mockLobby } from './lobby.fixture';
+import Home from './Home.svelte';
+import { mockLobby } from './homeView.fixture';
 
 let mounted: ReturnType<typeof mount> | null = null;
 
@@ -114,32 +114,44 @@ describe('AttestationGate', () => {
   });
 });
 
-describe('Chat view attestation ordering', () => {
-  it('renders only the gate, and no lobby content, without a current attestation', async () => {
+describe('Home attestation ordering', () => {
+  it('renders only the gate with the Brand_Header and builds nothing until confirmation', async () => {
     const { auth, resolve } = deferredAuth();
-    mounted = mount(Chat, {
+    const lobby = mockLobby();
+    const createLobby = vi.fn(lobby.factory);
+    const createPlayground = vi.fn(() => lobby.playground);
+    mounted = mount(Home, {
       target: document.body,
-      props: { me: meWith(false), auth: { ...auth, signOut: vi.fn() }, createLobby: mockLobby().factory },
+      props: { mode: 'tester', me: meWith(false), auth: { ...auth, getMe: vi.fn(), signOut: vi.fn() }, createLobby, createPlayground },
     });
     expect(document.querySelector('h1')?.textContent).toBe('Adults only');
-    expect(document.body.textContent).not.toContain('Lobby');
+    expect(document.querySelector('a[aria-label="JossChat home"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="chat-controls"]')).toBeNull();
     expect(document.querySelectorAll('button')).toHaveLength(1);
+    // No Playground session (camera, engines) and no chat controller (socket, peer) yet.
+    expect(createLobby).not.toHaveBeenCalled();
+    expect(createPlayground).not.toHaveBeenCalled();
 
     button().click();
     resolve({ kind: 'ok', attestation: { current: true, termsVersion: 1 } });
-    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Lobby'));
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Video chat'));
     const heading = document.querySelector('h1');
     expect(document.body.textContent).not.toContain('Adults only');
     await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+    // Idle Home_View: built once, not searching until the Tester presses Start.
+    expect(createLobby).toHaveBeenCalledOnce();
+    expect(createPlayground).not.toHaveBeenCalled();
+    expect(lobby.controller.start).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="chat-state"]')?.textContent).toBe('Ready');
   });
 
   it('skips the gate when the attestation is current', () => {
     const { auth, calls } = deferredAuth();
-    mounted = mount(Chat, {
+    mounted = mount(Home, {
       target: document.body,
-      props: { me: meWith(true), auth: { ...auth, signOut: vi.fn() }, createLobby: mockLobby().factory },
+      props: { mode: 'tester', me: meWith(true), auth: { ...auth, getMe: vi.fn(), signOut: vi.fn() }, createLobby: mockLobby().factory },
     });
-    expect(document.querySelector('h1')?.textContent).toBe('Lobby');
+    expect(document.querySelector('h1')?.textContent).toBe('Video chat');
     expect(document.body.textContent).not.toContain('Adults only');
     expect(calls()).toBe(0);
   });

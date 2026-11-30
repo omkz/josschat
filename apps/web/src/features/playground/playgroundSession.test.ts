@@ -231,7 +231,7 @@ function setup() {
   };
   const visuals = createEffectVisualSwitcher(
     render,
-    { ghost: [visualFactory("ghost")], spell: [visualFactory("fireball"), visualFactory("shield")] },
+    { none: [], ghost: [visualFactory("ghost")], spell: [visualFactory("fireball"), visualFactory("shield")] },
     () => undefined,
   );
   const pending = new Map<number, () => void>();

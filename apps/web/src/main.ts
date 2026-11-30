@@ -1,18 +1,11 @@
 import './shared/styles/base.css';
-import { mount, type Component } from 'svelte';
+import { mount } from 'svelte';
 import { resolveAuthEntry } from './entry';
-import AuthUnavailable from './features/auth/AuthUnavailable.svelte';
 import { createAuthClient } from './features/auth/authClient';
 import Login from './features/auth/Login.svelte';
-import Chat from './features/chat/Chat.svelte';
-import Landing from './features/landing/Landing.svelte';
+import Home from './features/chat/Home.svelte';
 import Playground from './features/playground/Playground.svelte';
-import { isAuthView, resolveView, type ViewName } from './view';
-
-const GUEST_VIEWS: Readonly<Record<Exclude<ViewName, 'login' | 'chat'>, Component>> = {
-  landing: Landing,
-  playground: Playground,
-};
+import { isAuthView, LEGACY_CHAT_PATH, normalizePath, resolveView, VIEW_PATHS } from './view';
 
 const target = document.getElementById('app');
 if (!target) {
@@ -20,26 +13,26 @@ if (!target) {
 }
 
 const view = resolveView(window.location.pathname);
-
 if (isAuthView(view)) {
+  // `/chat` is the former lobby path: show Home at `/` without a new history entry (M2.5 R1.4).
+  if (normalizePath(window.location.pathname) === LEGACY_CHAT_PATH) {
+    window.history.replaceState(null, '', VIEW_PATHS.home);
+  }
   const auth = createAuthClient();
   void resolveAuthEntry(view, auth).then((entry) => {
-    if ('replacePath' in entry && entry.replacePath !== undefined) {
-      window.history.replaceState(null, '', entry.replacePath);
-    }
     switch (entry.view) {
       case 'login':
         mount(Login, { target, props: { auth } });
         break;
-      case 'chat':
-        mount(Chat, { target, props: { me: entry.me } });
-        break;
-      case 'auth-unavailable':
-        mount(AuthUnavailable, { target });
+      case 'home':
+        if (entry.replacePath !== undefined) {
+          window.history.replaceState(null, '', entry.replacePath);
+        }
+        mount(Home, { target, props: { mode: entry.mode, me: entry.me, notice: entry.notice, auth } });
         break;
     }
   });
 } else {
-  // Landing and the guest Playground mount synchronously, as in M1.
-  mount(GUEST_VIEWS[view], { target });
+  // The guest Playground mounts synchronously, as in M1.
+  mount(Playground, { target });
 }

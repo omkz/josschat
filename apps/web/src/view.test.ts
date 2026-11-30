@@ -1,20 +1,21 @@
-/** Pathname-based view switch (R13.7), including the unchanged M1 paths. */
+/** Pathname-based view switch (R13.7, M2.5 R1), including the unchanged M1 paths. */
 import { describe, expect, it } from 'vitest';
 import { isAuthView, resolveView, VIEW_PATHS } from './view';
 
 describe('resolveView', () => {
   it.each([
-    ['/', 'landing'],
+    ['/', 'home'],
     ['/playground', 'playground'],
     ['/playground/', 'playground'],
     ['/login', 'login'],
     ['/login/', 'login'],
-    ['/chat', 'chat'],
-    ['/chat/', 'chat'],
-    ['/unknown', 'landing'],
-    ['/chat/extra', 'landing'],
-    ['/Chat', 'landing'],
-    ['//', 'landing'],
+    // The former lobby path opens Home; main.ts replaces it with `/`.
+    ['/chat', 'home'],
+    ['/chat/', 'home'],
+    ['/unknown', 'home'],
+    ['/chat/extra', 'home'],
+    ['/Chat', 'home'],
+    ['//', 'home'],
   ])('maps %s to %s', (pathname, view) => {
     expect(resolveView(pathname)).toBe(view);
   });
@@ -27,10 +28,9 @@ describe('resolveView', () => {
 });
 
 describe('isAuthView', () => {
-  it('is true only for the login and chat views', () => {
+  it('is true only for the home and login views', () => {
+    expect(isAuthView('home')).toBe(true);
     expect(isAuthView('login')).toBe(true);
-    expect(isAuthView('chat')).toBe(true);
-    expect(isAuthView('landing')).toBe(false);
     expect(isAuthView('playground')).toBe(false);
   });
 });
