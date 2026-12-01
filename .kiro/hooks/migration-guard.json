@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Migration Guard",
+      "description": "Prompt-only check after an agent edit to the Drizzle schema. Never generates, applies or runs migrations and never touches the database.",
+      "trigger": "PostFileSave",
+      "matcher": "apps/api/src/infrastructure/database/schema\\.ts$",
+      "action": {
+        "type": "agent",
+        "prompt": "Migration Guard: the Drizzle schema (apps/api/src/infrastructure/database/schema.ts) was just changed. If you already checked this same schema change earlier in this turn, reply nothing extra and continue. Otherwise compare `git diff` of schema.ts with the latest SQL file and meta snapshot under apps/api/drizzle/ and state whether a new migration is needed (tables, columns, indexes, constraints, defaults or foreign keys changed) or not (comments, types-only or formatting). If one is needed, tell the user to review and run `pnpm --filter @josschat/api db:generate` themselves, and point out risky changes: dropped or renamed columns or tables, new NOT NULL columns without defaults, changed foreign keys, and SQLite table rebuilds. Do not run db:generate, db:migrate, drizzle-kit push or any SQL; do not open, modify or delete *.db files; do not edit files under apps/api/drizzle/. Report in at most five short lines."
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Dependency Guard",
+      "description": "Prompt-only review after an agent edit to a package manifest or the pnpm lockfile. Runs no commands and never upgrades dependencies.",
+      "trigger": "PostFileSave",
+      "matcher": "(^|/)(package\\.json|pnpm-lock\\.yaml)$",
+      "action": {
+        "type": "agent",
+        "prompt": "Dependency Guard: a package manifest or pnpm-lock.yaml was just changed. If you already reviewed this same dependency change earlier in this turn, reply nothing extra and continue. Otherwise, using only `git diff` of the changed manifest(s), list each added, removed or version-changed direct dependency and check: (1) it is required by the current task (tech steering: no dependency before a task uses it); (2) compatibility with Node 24, TypeScript strict, Svelte 5/Vite, Hono and pnpm workspaces, and whether it belongs in dependencies or devDependencies; (3) its license is permissive and compatible with a commercial closed-source app (flag GPL/AGPL/SSPL/unknown); (4) obvious security concerns (install scripts, unmaintained, typosquat-like name). Do not run pnpm audit, outdated, install, update or any network-heavy command, and do not edit package.json or pnpm-lock.yaml in response to this hook. Never upgrade dependencies automatically. Report findings in at most five short lines; for a full audit, suggest the technical-audit skill."
+      }
+    }
+  ]
+}
