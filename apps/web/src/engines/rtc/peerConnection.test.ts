@@ -1,10 +1,14 @@
 // Sanity tests for peerConnection.ts. RTCPeerConnection, RTCRtpSender, MediaStreamTrack and
 // timers are hand-written MOCKS (labelled below); no real WebRTC stack is exercised here.
 import { describe, expect, it } from 'vitest';
-import { ICE_RESTART_GRACE_MS, PROTOCOL_VERSION } from '@josschat/shared';
+import { ICE_RESTART_GRACE_MS, INTERACTION_CHANNEL_LABEL, PROTOCOL_VERSION } from '@josschat/shared';
 import type { ClientMessage, IceConfig } from '@josschat/shared';
+import { createRtcDiagnostics, matchRef, type TimedDiagnosticsEvent } from './diagnostics';
 import {
+  buildRtcConfiguration,
   createPeerSession,
+  STATS_POLL_INTERVAL_MS,
+  STATS_POLL_MAX,
   type PeerConnectionLike,
   type PeerSessionOptions,
   type PeerTransceiverLike,
@@ -447,5 +451,236 @@ describe('createPeerSession late results and restart rules (with MOCK RTCPeerCon
     // Signals for the old Match are discarded by the new session.
     await next.session.handleSignal(ice(1, 1));
     expect(router.bufferedCount()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Opt-in diagnostics and the DataChannel A/B switch (spec rtc-connection-diagnostics).
+// ---------------------------------------------------------------------------
+
+/**
+ * MOCK RTCPeerConnection with the optional members: `createDataChannel`, the extra state
+ * fields and a `getStats` that returns `statsReport`. The extra handlers start unset.
+ */
+class FullMockPeerConnection extends MockPeerConnection {
+  iceGatheringState: RTCIceGatheringState = 'new';
+  connectionState: RTCPeerConnectionState = 'new';
+  signalingState: RTCSignalingState = 'stable';
+  ondatachannel?: PeerConnectionLike['ondatachannel'];
+  onicegatheringstatechange?: PeerConnectionLike['onicegatheringstatechange'];
+  onconnectionstatechange?: PeerConnectionLike['onconnectionstatechange'];
+  onsignalingstatechange?: PeerConnectionLike['onsignalingstatechange'];
+  channels: { label: string; init: RTCDataChannelInit }[] = [];
+  statsCalls = 0;
+  statsReport: Record<string, unknown>[] = [];
+  createDataChannel(label: string, init: RTCDataChannelInit) {
+    this.channels.push({ label, init });
+    return { label, mockChannel: true } as unknown as RTCDataChannel;
+  }
+  getStats() {
+    this.statsCalls += 1;
+    const entries = new Map(this.statsReport.map((entry) => [entry['id'] as string, entry]));
+    return Promise.resolve(entries as unknown as RTCStatsReport);
+  }
+  setConnectionState(next: RTCPeerConnectionState) {
+    this.connectionState = next;
+    this.onconnectionstatechange?.(new Event('connectionstatechange'));
+  }
+  static get current(): FullMockPeerConnection {
+    return MockPeerConnection.last as FullMockPeerConnection;
+  }
+}
+
+const HEADER = { commit: 'unknown', browser: 'Other', privacyMode: false, disableDataChannel: false };
+const newRecorder = () => createRtcDiagnostics({ now: () => 0, header: HEADER });
+function withoutTime(event: TimedDiagnosticsEvent) {
+  const { t, ...rest } = event;
+  void t;
+  return rest;
+}
+
+const HOST_CANDIDATE = 'candidate:1 1 udp 2122260223 192.168.1.20 54321 typ host generation 0 ufrag Ab12';
+const SRFLX_CANDIDATE =
+  'candidate:2 1 udp 1686052607 203.0.113.7 61000 typ srflx raddr 192.168.1.20 rport 54321 generation 0';
+const MDNS_TCP_CANDIDATE = 'candidate:3 1 tcp 1518280447 0f3c1a2b-aaaa-bbbb.local 9 typ host tcptype active';
+
+function fullSetup(overrides: Partial<PeerSessionOptions> = {}) {
+  const channels: RTCDataChannel[] = [];
+  const result = setup({
+    RTCPeerConnection: FullMockPeerConnection,
+    onDataChannel: (channel) => channels.push(channel),
+    ...overrides,
+  });
+  return { ...result, pc: FullMockPeerConnection.current, channels };
+}
+
+const localIce = (candidate: string) =>
+  ({ candidate: { candidate, sdpMid: '0', sdpMLineIndex: 0, usernameFragment: 'Ab12' } }) as unknown as RTCPeerConnectionIceEvent;
+const remoteIce = (candidate: string): InboundSignal => ({
+  v: PROTOCOL_VERSION,
+  type: 'ice',
+  matchId: MATCH,
+  gen: 1,
+  candidate: { candidate, sdpMid: '0', sdpMLineIndex: 0 },
+});
+
+describe('createPeerSession default behavior without diagnostics (with MOCK RTCPeerConnection)', () => {
+  it('assigns no extra handlers, never calls getStats and creates the channel once with an unchanged configuration', async () => {
+    const { session, pc, channels, timers } = fullSetup();
+    expect(pc.configurations).toEqual([buildRtcConfiguration(ICE_CONFIG, false)]);
+    expect(pc.configurations[0]).toEqual({
+      iceServers: [{ urls: ['turn:turn.test:3478'], username: '1:x', credential: 'c' }],
+      iceTransportPolicy: 'all',
+    });
+    expect(pc.channels).toEqual([{ label: INTERACTION_CHANNEL_LABEL, init: { ordered: true } }]);
+    expect(channels).toHaveLength(1);
+
+    await session.start();
+    pc.setIceState('connected');
+    pc.setConnectionState('connected');
+    await flush();
+    expect(pc.onicegatheringstatechange).toBeUndefined();
+    expect(pc.onconnectionstatechange).toBeUndefined();
+    expect(pc.onsignalingstatechange).toBeUndefined();
+    expect(pc.statsCalls).toBe(0);
+    expect(timers.pending.size).toBe(0);
+
+    session.close();
+    expect(pc.onicegatheringstatechange).toBeUndefined();
+    expect(pc.onconnectionstatechange).toBeUndefined();
+    expect(pc.onsignalingstatechange).toBeUndefined();
+  });
+
+  it('the default Answerer still accepts the Interaction_Channel', () => {
+    const { pc } = fullSetup({ role: 'answerer' });
+    expect(typeof pc.ondatachannel).toBe('function');
+  });
+});
+
+describe('createPeerSession with disableDataChannel (with MOCK RTCPeerConnection)', () => {
+  it('Offerer creates no channel and still sends the offer with the same configuration', async () => {
+    const { session, pc, channels, sent } = fullSetup({ disableDataChannel: true });
+    expect(pc.channels).toEqual([]);
+    expect(channels).toEqual([]);
+    expect(pc.configurations).toEqual([buildRtcConfiguration(ICE_CONFIG, false)]);
+    expect(pc.transceivers).toHaveLength(2);
+    await session.start();
+    expect(sent).toEqual([{ v: 1, type: 'offer', matchId: MATCH, gen: 1, sdp: 'offer-1' }]);
+  });
+
+  it('Answerer leaves ondatachannel unset and still answers', async () => {
+    const { session, pc, channels, sent } = fullSetup({ role: 'answerer', disableDataChannel: true });
+    expect(pc.ondatachannel).toBeUndefined();
+    await session.handleSignal(signal('offer', 1));
+    expect(sent.map((m) => m.type)).toEqual(['answer']);
+    expect(pc.ondatachannel).toBeUndefined();
+    expect(channels).toEqual([]);
+  });
+});
+
+describe('createPeerSession with a diagnostics sink (with MOCK RTCPeerConnection)', () => {
+  it('records the role, SDP steps, state transitions and candidate summaries only', async () => {
+    const diagnostics = newRecorder();
+    const { session, pc } = fullSetup({ diagnostics });
+    await session.start();
+    pc.onicecandidate?.(localIce(HOST_CANDIDATE));
+    pc.onicecandidate?.(localIce(SRFLX_CANDIDATE));
+    pc.iceGatheringState = 'complete';
+    pc.onicegatheringstatechange?.(new Event('icegatheringstatechange'));
+    pc.signalingState = 'have-local-offer';
+    pc.onsignalingstatechange?.(new Event('signalingstatechange'));
+    await session.handleSignal(remoteIce(MDNS_TCP_CANDIDATE));
+    await session.handleSignal(signal('answer', 1));
+    await flush();
+
+    const s = diagnostics.snapshot();
+    const events = s.events.map(withoutTime);
+    expect(events[0]).toEqual({ kind: 'peer-created', role: 'offerer', gen: 1, matchRef: matchRef(MATCH) });
+    expect(events.filter((e) => e.kind === 'sdp')).toEqual([
+      { kind: 'sdp', step: 'createOffer', ok: true },
+      { kind: 'sdp', step: 'setLocalDescription', ok: true },
+      { kind: 'sdp', step: 'setRemoteDescription', ok: true },
+    ]);
+    expect(events).toContainEqual({ kind: 'state', machine: 'iceGathering', value: 'complete' });
+    expect(events).toContainEqual({ kind: 'state', machine: 'signaling', value: 'have-local-offer' });
+    expect(s.candidates.local.host.udp).toBe(1);
+    expect(s.candidates.local.srflx.udp).toBe(1);
+    expect(s.candidates.remote.host.tcp).toBe(1);
+
+    const text = diagnostics.toText();
+    for (const literal of ['192.168.1.20', '203.0.113.7', '.local', '54321', 'Ab12', MATCH, 'offer-1']) {
+      expect(text).not.toContain(literal);
+    }
+  });
+
+  it('records a failed SDP step by error name only, and the session fails as before', async () => {
+    const diagnostics = newRecorder();
+    const { session, pc } = fullSetup({ diagnostics });
+    pc.createOffer = () => Promise.reject(new DOMException('bad sdp at 10.0.0.5', 'OperationError'));
+    await session.start();
+    expect(session.state).toEqual({ kind: 'failed', reason: 'negotiation-error' });
+    const sdp = diagnostics.snapshot().events.filter((e) => e.kind === 'sdp');
+    expect(sdp.map(withoutTime)).toEqual([
+      { kind: 'sdp', step: 'createOffer', ok: false, errorName: 'OperationError' },
+    ]);
+    expect(diagnostics.toText()).not.toContain('10.0.0.5');
+  });
+
+  it('polls getStats at most 5 times, 1000 ms apart, then records no selected pair', async () => {
+    const diagnostics = newRecorder();
+    const { pc, timers } = fullSetup({ diagnostics });
+    pc.setConnectionState('connected');
+    pc.setIceState('connected');
+    await flush();
+    for (let i = 0; i < 10; i += 1) {
+      expect([...timers.pending.values()].every((t) => t.ms === STATS_POLL_INTERVAL_MS)).toBe(true);
+      timers.fireAll();
+      await flush();
+    }
+    expect(pc.statsCalls).toBe(STATS_POLL_MAX);
+    expect(STATS_POLL_MAX).toBe(5);
+    expect(timers.pending.size).toBe(0);
+    expect(diagnostics.snapshot().selectedPair).toEqual({ kind: 'selected-pair', none: true });
+  });
+
+  it('stops polling on close() and clears the extra handlers', async () => {
+    const diagnostics = newRecorder();
+    const { session, pc, timers } = fullSetup({ diagnostics });
+    pc.setConnectionState('failed');
+    await flush();
+    expect(pc.statsCalls).toBe(1);
+    expect(timers.pending.size).toBe(1);
+    session.close();
+    expect(timers.pending.size).toBe(0);
+    expect(pc.onicegatheringstatechange).toBeNull();
+    expect(pc.onconnectionstatechange).toBeNull();
+    expect(pc.onsignalingstatechange).toBeNull();
+    await flush();
+    expect(pc.statsCalls).toBe(1);
+  });
+
+  it('stops polling once the selected pair is found and reads only type and protocol', async () => {
+    const diagnostics = newRecorder();
+    const { pc, timers } = fullSetup({ diagnostics });
+    pc.statsReport = [
+      { id: 'T1', type: 'transport', selectedCandidatePairId: 'CP1' },
+      { id: 'CP1', type: 'candidate-pair', localCandidateId: 'L1', remoteCandidateId: 'R1', state: 'succeeded' },
+      { id: 'L1', type: 'local-candidate', candidateType: 'srflx', protocol: 'udp', address: '203.0.113.7', port: 61000 },
+      { id: 'R1', type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '192.168.1.30', port: 50000 },
+    ];
+    pc.setConnectionState('connected');
+    await flush();
+    expect(pc.statsCalls).toBe(1);
+    expect(timers.pending.size).toBe(0);
+    expect(diagnostics.snapshot().selectedPair).toEqual({
+      kind: 'selected-pair',
+      localType: 'srflx',
+      remoteType: 'host',
+      protocol: 'udp',
+    });
+    const text = diagnostics.toText();
+    expect(text).not.toContain('203.0.113.7');
+    expect(text).not.toContain('192.168.1.30');
+    expect(text).not.toContain('61000');
   });
 });

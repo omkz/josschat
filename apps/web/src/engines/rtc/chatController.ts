@@ -56,6 +56,7 @@ import {
   type InteractionSession,
   type InteractionSnapshot,
 } from './interaction';
+import type { DiagnosticsEvent, DiagnosticsSink } from './diagnostics';
 import type { MediaBoundary, MediaBoundarySnapshot, MediaControlResult } from './mediaBoundary';
 import { createPeerSession, type PeerSession, type PeerSessionOptions } from './peerConnection';
 import { createSignalRouter, type InboundSignal, type SignalRouter } from './signalRouter';
@@ -157,6 +158,13 @@ export interface ChatControllerOptions {
   readonly now?: () => number;
   /** Injected for tests. Default: global timer functions. */
   readonly timers?: ChatTimers;
+  /**
+   * Opt-in connection diagnostics (`?rtcDebug=1`), passed to every peer session. Receives
+   * message types, error and close codes, failure reasons and Chat_State kinds only.
+   */
+  readonly diagnostics?: DiagnosticsSink;
+  /** Diagnostics A/B switch: no Interaction_Channel; the interaction reports unavailable. */
+  readonly disableDataChannel?: boolean;
 }
 
 export interface ChatController {
@@ -208,6 +216,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   const doFetch = options.fetch ?? defaultFetch;
   const router = options.router ?? createSignalRouter();
   const createPeer = options.createPeer ?? createPeerSession;
+  const diagnostics = options.diagnostics;
+  const disableDataChannel = options.disableDataChannel === true;
+
+  /** Records one diagnostics event; a no-op without a sink. A failing sink never breaks chat. */
+  function note(event: DiagnosticsEvent): void {
+    if (diagnostics === undefined) return;
+    try {
+      diagnostics.record(event);
+    } catch {
+      // Diagnostics are best-effort and never logged.
+    }
+  }
 
   let disposed = false;
   let state: ChatState = initialChatState({ privacyMode: options.privacyMode ?? false });
@@ -234,10 +254,17 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let snapshot = buildUiState();
   let snapshotKey = JSON.stringify(snapshot);
 
-  const signaling = (options.createSignaling ?? defaultSignaling)({
+  /** Last Chat_State kind recorded to the diagnostics. */
+  let notedChatState: ChatStateKind | null = null;
+
+  const signalingCallbacks: Pick<SignalingClientOptions, 'onMessage' | 'onStatus'> = {
     onMessage: (message) => onServerMessage(message),
     onStatus: (status) => onSignalingStatus(status),
-  });
+  };
+  const signaling =
+    options.createSignaling !== undefined
+      ? options.createSignaling(signalingCallbacks)
+      : defaultSignaling(signalingCallbacks, diagnostics === undefined ? undefined : note);
 
   const unsubscribeMedia = media.subscribe(() => publish());
 
@@ -316,11 +343,22 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     }
     // Chat_State gate: leaving `connected` clears both flights (R6.1).
     if (!disposed) interaction?.setConnected(state.kind === 'connected');
+    if (diagnostics !== undefined && !disposed && state.kind !== notedChatState) {
+      notedChatState = state.kind;
+      note({ kind: 'chat-state', value: state.kind });
+    }
     publish();
   }
 
   function onServerMessage(message: ServerMessage): void {
     if (disposed) return;
+    if (diagnostics !== undefined) {
+      note(
+        message.type === 'error'
+          ? { kind: 'signal', dir: 'received', type: message.type, code: message.code }
+          : { kind: 'signal', dir: 'received', type: message.type },
+      );
+    }
     if (message.type === 'offer' || message.type === 'answer' || message.type === 'ice') {
       // The session's router discards stale signals and buffers early ICE (R8.4, R8.6).
       routeSignal(message);
@@ -337,6 +375,11 @@ export function createChatController(options: ChatControllerOptions): ChatContro
 
   function onSignalingStatus(status: SignalingStatus): void {
     if (disposed) return;
+    if (diagnostics !== undefined) {
+      if (status.kind === 'reconnecting') note({ kind: 'socket', status: status.kind, closeCode: status.code });
+      else if (status.kind === 'closed-terminal') note({ kind: 'socket', status: status.kind, terminal: status.terminal });
+      else note({ kind: 'socket', status: status.kind });
+    }
     dispatch({ type: 'signaling', status });
     if (status.kind === 'reconnecting' && status.attempt >= SESSION_RECHECK_ATTEMPT) void recheckSession();
   }
@@ -347,6 +390,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     switch (effect.type) {
       case 'send':
         signaling.send(effect.message);
+        if (diagnostics !== undefined) note({ kind: 'signal', dir: 'sent', type: effect.message.type });
         return;
       case 'connectSocket':
         signaling.connect();
@@ -476,10 +520,13 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         micTrack: media.getMicTrack(),
         router,
         send: (message) => {
-          if (isCurrent()) signaling.send(message);
+          if (!isCurrent()) return;
+          signaling.send(message);
+          if (diagnostics !== undefined) note({ kind: 'signal', dir: 'sent', type: message.type });
         },
         onStateChange: (peerState) => {
           if (!isCurrent()) return;
+          if (diagnostics !== undefined && peerState.kind === 'failed') note({ kind: 'failure', reason: peerState.reason });
           dispatch({ type: 'peer', matchId: spec.matchId, gen: session.gen, state: peerState });
         },
         onRemoteTrack: (track, streams) => {
@@ -498,9 +545,12 @@ export function createChatController(options: ChatControllerOptions): ChatContro
           }
           matchInteraction.attach(channel);
         },
+        ...(diagnostics !== undefined ? { diagnostics } : {}),
+        ...(disableDataChannel ? { disableDataChannel } : {}),
       });
     } catch {
       creating = false;
+      note({ kind: 'failure', reason: 'negotiation-error' });
       if (earlyChannel !== null) closeDataChannel(earlyChannel);
       earlyChannel = null;
       // WebRTC unavailable or the configuration was refused: the machine ends the Match.
@@ -519,9 +569,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     if (buffered !== null) {
       if (isCurrent()) matchInteraction.attach(buffered);
       else closeDataChannel(buffered);
-    } else if (spec.role === 'offerer' || !dataChannelSupported()) {
+    } else if (spec.role === 'offerer' || !dataChannelSupported() || options.disableDataChannel === true) {
       // The Offerer reports its channel during `createPeer`; none means it is missing or
-      // was refused. Video chat continues without the Interaction_Channel (R7.5).
+      // was refused. Video chat continues without the Interaction_Channel (R7.5). The
+      // diagnostics A/B switch uses the same path for both roles.
       matchInteraction.attach(null);
     }
     void session.start().catch(() => undefined);
@@ -557,6 +608,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const handle = timers.setTimeout(() => {
       if (timerHandles.get(timer.name) !== handle) return;
       timerHandles.delete(timer.name);
+      if (diagnostics !== undefined && timer.name === 'connect-timeout') note({ kind: 'failure', reason: 'connect-timeout' });
       dispatch({ type: 'timer', timer });
     }, delayMs);
     timerHandles.set(timer.name, handle);
@@ -718,6 +770,11 @@ function dataChannelSupported(): boolean {
   return typeof (RTCPeerConnection.prototype as Partial<RTCPeerConnection>).createDataChannel === 'function';
 }
 
-function defaultSignaling(options: Pick<SignalingClientOptions, 'onMessage' | 'onStatus'>): SignalingClient {
-  return createSignalingClient(options);
+function defaultSignaling(
+  options: Pick<SignalingClientOptions, 'onMessage' | 'onStatus'>,
+  note?: (event: DiagnosticsEvent) => void,
+): SignalingClient {
+  if (note === undefined) return createSignalingClient(options);
+  // Diagnostics only: the parse failure reason, never the frame content.
+  return createSignalingClient({ ...options, onInvalidMessage: (reason) => note({ kind: 'invalid-message', reason }) });
 }

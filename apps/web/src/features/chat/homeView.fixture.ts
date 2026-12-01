@@ -6,6 +6,7 @@
 import { vi } from 'vitest';
 import { IDLE_INTERACTION, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
 import type { ChatControls } from '../../engines/rtc/chatMachine';
+import type { RtcDiagnostics } from '../../engines/rtc/diagnostics';
 import type { OrchestratorSnapshot } from '../playground/orchestrator';
 import type { LobbyPlayground, LobbySession, LobbySessionFactory } from './lobbySession';
 
@@ -47,7 +48,12 @@ export interface MockLobby {
 }
 
 /** `loop` overrides the Playground snapshot the view reads on mount (default: None, idle). */
-export function mockLobby(initial: ChatUiState = uiState(), loopOverrides: Partial<OrchestratorSnapshot> = {}): MockLobby {
+export function mockLobby(
+  initial: ChatUiState = uiState(),
+  loopOverrides: Partial<OrchestratorSnapshot> = {},
+  /** A real recorder, as `createLobbySession` exposes it for `?rtcDebug=1`. */
+  diagnostics?: RtcDiagnostics,
+): MockLobby {
   let snapshot = initial;
   const listeners = new Set<(state: ChatUiState) => void>();
   const controller = {
@@ -104,6 +110,6 @@ export function mockLobby(initial: ChatUiState = uiState(), loopOverrides: Parti
     getSnapshot: () => loop as unknown as OrchestratorSnapshot,
     dispose: vi.fn(),
   } as unknown as LobbyPlayground;
-  const session: LobbySession = { playground, controller };
+  const session: LobbySession = diagnostics !== undefined ? { playground, controller, diagnostics } : { playground, controller };
   return { factory: () => session, controller, playground };
 }

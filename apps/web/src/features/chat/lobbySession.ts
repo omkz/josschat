@@ -14,6 +14,12 @@
  * tests.
  */
 import { createChatController, type ChatController } from '../../engines/rtc/chatController';
+import {
+  browserFamily,
+  createRtcDiagnostics,
+  parseRtcDebugFlags,
+  type RtcDiagnostics,
+} from '../../engines/rtc/diagnostics';
 import { createMediaBoundary } from '../../engines/rtc/mediaBoundary';
 import { createBrowserPlaygroundSession } from '../playground/browserSession';
 import type { ActiveEffectId } from '../playground/effects';
@@ -62,6 +68,8 @@ export type ChatControlTarget = Pick<
 export interface LobbySession {
   readonly playground: LobbyPlayground;
   readonly controller: ChatController;
+  /** Present only when the page was loaded with `?rtcDebug=1`. */
+  readonly diagnostics?: RtcDiagnostics;
 }
 
 export type LobbySessionFactory = (options: LobbySessionOptions) => LobbySession;
@@ -108,13 +116,32 @@ export const createLobbySession: LobbySessionFactory = (options) => {
     label: 'Lobby',
   });
   const storage = browserStorage();
+  const privacyMode = readPrivacyPreference(storage);
+  // Only the exact `?rtcDebug=1` of this page load enables diagnostics (R2.1, R3.1).
+  const flags = parseRtcDebugFlags(globalThis.location?.search ?? '');
+  const diagnostics = flags.enabled
+    ? createRtcDiagnostics({
+        header: {
+          commit: buildCommit(),
+          browser: browserFamily(globalThis.navigator?.userAgent ?? ''),
+          privacyMode,
+          disableDataChannel: flags.disableDataChannel,
+        },
+      })
+    : undefined;
   controller = createChatController({
     media: createMediaBoundary({ render }),
-    privacyMode: readPrivacyPreference(storage),
+    privacyMode,
     persistPrivacy: (privacyMode) => writePrivacyPreference(storage, privacyMode),
     navigate: () => options.onSignedOut(),
     // Effect type only; never message content, SDP, ICE or media (R15.2).
     onEffectError: (effect) => console.error(`Chat effect "${effect}" failed`),
+    ...(diagnostics !== undefined ? { diagnostics, disableDataChannel: flags.disableDataChannel } : {}),
   });
-  return { playground: session, controller };
+  return diagnostics !== undefined ? { playground: session, controller, diagnostics } : { playground: session, controller };
 };
+
+/** Short build commit injected by Vite, or `'unknown'`. */
+function buildCommit(): string {
+  return typeof __JOSSCHAT_COMMIT__ === 'string' ? __JOSSCHAT_COMMIT__ : 'unknown';
+}

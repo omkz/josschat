@@ -10,6 +10,8 @@ import type { AuthClient, Me } from '../auth/authClient';
 import type { OrchestratorSnapshot } from '../playground/orchestrator';
 import Home from './Home.svelte';
 import { mockLobby, NO_CONTROLS, uiState } from './homeView.fixture';
+import { createRtcDiagnostics } from '../../engines/rtc/diagnostics';
+import { CLIPBOARD_UNAVAILABLE_STATUS, COPIED_STATUS } from './RtcDiagnosticsPanel.svelte';
 
 let mounted: ReturnType<typeof mount> | null = null;
 
@@ -275,5 +277,104 @@ describe('Gesture_Tracking_Setting', () => {
     lobby.controller.publish({ ...connected, label: 'Connected again', searchElapsedMs: 5_000 });
     flushSync();
     expect(vi.mocked(lobby.playground.resetCombo).mock.calls.length).toBe(before);
+  });
+});
+
+describe('RTC diagnostics panel', () => {
+  const header = { commit: 'abc1234', browser: 'Chrome Desktop 13x', privacyMode: false, disableDataChannel: true };
+
+  /** Tester_Mode with a real recorder, as `createLobbySession` builds it for `?rtcDebug=1`. */
+  function setupWithDiagnostics() {
+    let clock = 0;
+    const diagnostics = createRtcDiagnostics({ now: () => clock, header });
+    const lobby = mockLobby(uiState(), {}, diagnostics);
+    const auth = { getMe: vi.fn(), confirmAttestation: vi.fn(), signOut: vi.fn(async () => ({ kind: 'ok' as const })) };
+    mounted = mount(Home, {
+      target: document.body,
+      props: { mode: 'tester', me, auth, createLobby: lobby.factory, navigate: vi.fn() },
+    });
+    flushSync();
+    clock = 42;
+    diagnostics.record({ kind: 'peer-created', role: 'offerer', gen: 1, matchRef: 'a1b2c3' });
+    diagnostics.record({ kind: 'failure', reason: 'connect-timeout' });
+    flushSync();
+    return { diagnostics };
+  }
+
+  function panel(): HTMLDetailsElement | null {
+    return document.querySelector<HTMLDetailsElement>('details[data-testid="rtc-diagnostics"]');
+  }
+
+  function openPanel(): HTMLDetailsElement {
+    const details = panel();
+    if (!details) throw new Error('missing diagnostics panel');
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    flushSync();
+    return details;
+  }
+
+  function stubClipboard(clipboard: unknown): void {
+    Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true });
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('is absent without diagnostics', () => {
+    setup();
+    expect(panel()).toBeNull();
+    expect(document.body.textContent).not.toContain('RTC diagnostics');
+  });
+
+  it('is collapsed by default, has an accessible name and counts events at event rate', () => {
+    const { diagnostics } = setupWithDiagnostics();
+    const details = panel();
+    expect(details?.open).toBe(false);
+    expect(details?.getAttribute('aria-label')).toBe('RTC diagnostics');
+    expect(details?.querySelector('summary')?.textContent).toContain('(2)');
+    expect(findButton('Copy Diagnostics')).toBeUndefined();
+
+    diagnostics.record({ kind: 'chat-state', value: 'connecting' });
+    flushSync();
+    expect(details?.querySelector('summary')?.textContent).toContain('(3)');
+
+    openPanel();
+    expect(document.querySelector('[data-testid="rtc-last-failure"]')?.textContent).toBe('connect-timeout');
+    expect(document.querySelector('[data-testid="rtc-selected-pair"]')?.textContent).toBe('not read');
+    expect(details?.querySelectorAll('.events li')).toHaveLength(3);
+  });
+
+  it('copies the diagnostics text to the clipboard', async () => {
+    const { diagnostics } = setupWithDiagnostics();
+    const writeText = vi.fn(async () => {});
+    stubClipboard({ writeText });
+    openPanel();
+    buttonNamed('Copy Diagnostics').click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="rtc-copy-status"]')?.textContent).toBe(COPIED_STATUS),
+    );
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(diagnostics.toText());
+    expect(document.querySelector('[data-testid="rtc-diagnostics-text"]')).toBeNull();
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['rejecting', { writeText: vi.fn(async () => Promise.reject(new Error('NotAllowedError'))) }],
+  ])('shows a focused, selected readonly textarea when the clipboard is %s', async (_label, clipboard) => {
+    const { diagnostics } = setupWithDiagnostics();
+    stubClipboard(clipboard);
+    openPanel();
+    buttonNamed('Copy Diagnostics').click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="rtc-copy-status"]')?.textContent).toBe(CLIPBOARD_UNAVAILABLE_STATUS),
+    );
+    const textarea = document.querySelector<HTMLTextAreaElement>('[data-testid="rtc-diagnostics-text"]');
+    expect(textarea?.readOnly).toBe(true);
+    expect(textarea?.value).toBe(diagnostics.toText());
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea?.selectionStart).toBe(0);
+    expect(textarea?.selectionEnd).toBe(textarea?.value.length);
   });
 });

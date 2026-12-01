@@ -33,9 +33,22 @@ async function openTester(browser: Browser, tester: TesterCredentials): Promise<
   await page.getByLabel('Email').fill(tester.email);
   await page.getByLabel('Password').fill(tester.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.waitForURL('**/chat');
-  await page.getByRole('button', { name: 'I am 18 or older' }).click();
+  // Since M2.5 sign-in lands on the single lobby view at `/`.
+  await page.waitForURL((url) => url.pathname === '/');
+  // The attestation gate appears only for a tester who has not attested yet.
+  const attest = page.getByRole('button', { name: 'I am 18 or older' });
+  const gateShown = await attest
+    .waitFor({ state: 'visible', timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (gateShown) await attest.click();
   await expect(chatState(page)).toHaveText(STATE.idle, { timeout: 15_000 });
+  // Headless Chromium renders on the CPU, and hand tracking in two contexts starves the main thread; this spec covers matchmaking and signaling, not tracking.
+  await control(page, 'Settings').click();
+  const tracking = page.getByTestId('gesture-tracking-switch');
+  if ((await tracking.getAttribute('aria-checked')) === 'true') await tracking.click();
+  await expect(tracking).toHaveAttribute('aria-checked', 'false');
+  await page.getByRole('button', { name: 'Close settings' }).click();
   return page;
 }
 

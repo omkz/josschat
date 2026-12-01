@@ -4,7 +4,15 @@
 import { describe, expect, it } from 'vitest';
 import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from '@josschat/shared';
 import { CHAT_TEXT } from './chatMachine';
-import { createChatController, ME_PATH, REPORT_PATH, SESSION_RECHECK_ATTEMPT, type FetchLike } from './chatController';
+import {
+  createChatController,
+  ME_PATH,
+  REPORT_PATH,
+  SESSION_RECHECK_ATTEMPT,
+  type ChatControllerOptions,
+  type FetchLike,
+} from './chatController';
+import { createRtcDiagnostics, type TimedDiagnosticsEvent } from './diagnostics';
 import type { MediaBoundary, MediaBoundarySnapshot, MediaSenders } from './mediaBoundary';
 import type { IceRestartUpdate, PeerSession, PeerSessionOptions, PeerSessionState } from './peerConnection';
 import { createSignalRouter, type SignalTarget } from './signalRouter';
@@ -180,7 +188,11 @@ class MockDataChannel {
 }
 
 /** `channelOnCreate` lets a mock session report its channel synchronously inside `createPeer`, as the Offerer does. */
-function setup(fetchImpl?: FetchLike, channelOnCreate?: () => MockDataChannel) {
+function setup(
+  fetchImpl?: FetchLike,
+  channelOnCreate?: () => MockDataChannel,
+  extra: Pick<ChatControllerOptions, 'diagnostics' | 'disableDataChannel'> = {},
+) {
   const log: string[] = [];
   const router = createSignalRouter();
   const sessions: MockPeerSession[] = [];
@@ -202,6 +214,7 @@ function setup(fetchImpl?: FetchLike, channelOnCreate?: () => MockDataChannel) {
       if (channelOnCreate !== undefined) options.onDataChannel?.(channelOnCreate().asChannel());
       return session;
     },
+    ...extra,
   });
   controller.connect();
   signaling.emitStatus({ kind: 'connecting', attempt: 0 });
@@ -437,5 +450,90 @@ describe('chatController', () => {
     expect(controller.snapshot.kind).toBe('searching');
     expect(controller.snapshot.notice?.text).toBe(CHAT_TEXT.reportSent);
     expect(controller.snapshot.moderationPending).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Opt-in diagnostics and the DataChannel A/B switch (spec rtc-connection-diagnostics).
+// ---------------------------------------------------------------------------
+
+const matchedAs = (role: 'offerer' | 'answerer'): ServerMessage => ({ ...matched(MATCH_A), role }) as ServerMessage;
+
+function withoutTime(event: TimedDiagnosticsEvent) {
+  const { t, ...rest } = event;
+  void t;
+  return rest;
+}
+
+describe('chatController diagnostics and disableDataChannel', () => {
+  it('passes neither option to the peer session by default', () => {
+    const { controller, signaling, sessions } = setup();
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    expect(nth(sessions, 0).options.diagnostics).toBeUndefined();
+    expect(nth(sessions, 0).options.disableDataChannel).toBeUndefined();
+  });
+
+  it('reports the interaction unavailable for both roles while video chat continues', () => {
+    for (const role of ['offerer', 'answerer'] as const) {
+      const { controller, signaling, sessions } = setup(undefined, undefined, { disableDataChannel: true });
+      controller.start();
+      signaling.receive(matchedAs(role));
+      const session = nth(sessions, 0);
+      expect(session.options.disableDataChannel).toBe(true);
+      session.emitState({ kind: 'connected' });
+      expect(controller.snapshot.kind).toBe('connected');
+      expect(controller.snapshot.interaction.status).toBe('unsupported');
+      expect(controller.snapshot.interaction.available).toBe(false);
+      expect(controller.throwFireball()).toBe(false);
+    }
+    // Without the switch, the Answerer keeps waiting for the Offerer's channel.
+    const { controller, signaling } = setup();
+    controller.start();
+    signaling.receive(matchedAs('answerer'));
+    expect(controller.snapshot.interaction.status).toBe('waiting');
+  });
+
+  it('records signal types, error and close codes, connect-timeout and Chat_State kinds', () => {
+    const diagnostics = createRtcDiagnostics({
+      now: () => 0,
+      header: { commit: 'unknown', browser: 'Other', privacyMode: false, disableDataChannel: false },
+    });
+    const { controller, signaling, sessions, timers } = setup(undefined, undefined, { diagnostics });
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    const session = nth(sessions, 0);
+    expect(session.options.diagnostics).toBe(diagnostics);
+    session.options.send({ v, type: 'ice', matchId: MATCH_A, gen: 1, candidate: { candidate: 'candidate:1' } });
+    signaling.receive({ v, type: 'error', code: 'rate-limited', message: 'Too many messages from 10.1.2.3' });
+    signaling.emitStatus({ kind: 'reconnecting', attempt: 1, delayMs: 1000, code: 1006 });
+    for (const callback of [...timers.pending.values()]) callback();
+
+    const events = diagnostics.snapshot().events.map(withoutTime);
+    expect(events).toContainEqual({ kind: 'signal', dir: 'received', type: 'hello' });
+    expect(events).toContainEqual({ kind: 'signal', dir: 'sent', type: 'join' });
+    expect(events).toContainEqual({ kind: 'signal', dir: 'received', type: 'matched' });
+    expect(events).toContainEqual({ kind: 'signal', dir: 'sent', type: 'ice' });
+    expect(events).toContainEqual({ kind: 'signal', dir: 'received', type: 'error', code: 'rate-limited' });
+    expect(events).toContainEqual({ kind: 'socket', status: 'open' });
+    expect(events).toContainEqual({ kind: 'socket', status: 'reconnecting', closeCode: 1006 });
+    expect(events).toContainEqual({ kind: 'failure', reason: 'connect-timeout' });
+    expect(events).toContainEqual({ kind: 'chat-state', value: 'searching' });
+    expect(events).toContainEqual({ kind: 'chat-state', value: 'connecting' });
+
+    const text = diagnostics.toText();
+    for (const literal of [MATCH_A, '10.1.2.3', 'candidate:1', 'Too many']) expect(text).not.toContain(literal);
+  });
+
+  it('records the peer failure reason', () => {
+    const diagnostics = createRtcDiagnostics({
+      now: () => 0,
+      header: { commit: 'unknown', browser: 'Other', privacyMode: false, disableDataChannel: false },
+    });
+    const { controller, signaling, sessions } = setup(undefined, undefined, { diagnostics });
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    nth(sessions, 0).emitState({ kind: 'failed', reason: 'ice-failed' });
+    expect(diagnostics.snapshot().lastFailure).toBe('ice-failed');
   });
 });

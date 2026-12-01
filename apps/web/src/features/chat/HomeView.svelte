@@ -67,6 +67,8 @@
     type LobbySessionOptions,
   } from './lobbySession';
   import RemoteVideo from './RemoteVideo.svelte';
+  import RtcDiagnosticsPanel from './RtcDiagnosticsPanel.svelte';
+  import type { RtcDiagnostics } from '../../engines/rtc/diagnostics';
 
   interface Props {
     /** Fixed for the lifetime of this view; Home.svelte mounts a new view on a mode change. */
@@ -113,6 +115,8 @@
   interface HomeSession {
     readonly playground: LobbyPlayground;
     readonly controller: ChatController | null;
+    /** Present only for a Tester_Mode page loaded with `?rtcDebug=1`. */
+    readonly diagnostics?: RtcDiagnostics;
   }
 
   function makeLobby(activeEffect: ActiveEffectId): HomeSession {
@@ -696,6 +700,11 @@
       </section>
     {/if}
   </main>
+
+  <!-- Opt-in RTC diagnostics (rtc-connection-diagnostics R2.4): fixed overlay, outside the grid. -->
+  {#if lobby.diagnostics !== undefined}
+    <RtcDiagnosticsPanel diagnostics={lobby.diagnostics} />
+  {/if}
 </div>
 
 <style>

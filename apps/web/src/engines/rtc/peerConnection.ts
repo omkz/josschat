@@ -21,11 +21,37 @@
  */
 import { ICE_RESTART_GRACE_MS, INTERACTION_CHANNEL_LABEL, PROTOCOL_VERSION } from '@josschat/shared';
 import type { ClientMessage, IceCandidate, IceConfig, Role } from '@josschat/shared';
+import {
+  errorName,
+  matchRef,
+  summarizeCandidate,
+  type CandidateProtocol,
+  type CandidateType,
+  type DiagnosticsEvent,
+  type DiagnosticsSink,
+  type SdpStep,
+  type StateMachine,
+} from './diagnostics';
 import type { InboundSignal, SignalRouter, SignalTarget } from './signalRouter';
+
+/** Maximum number of `getStats` reads for the selected candidate pair (diagnostics only). */
+export const STATS_POLL_MAX = 5;
+/** Delay between two `getStats` reads (diagnostics only). */
+export const STATS_POLL_INTERVAL_MS = 1000;
 
 /** The subset of `RTCPeerConnection` the session uses. The browser class satisfies it. */
 export interface PeerConnectionLike {
   readonly iceConnectionState: RTCIceConnectionState;
+  /** Read only by the opt-in diagnostics. Optional for test doubles. */
+  readonly iceGatheringState?: RTCIceGatheringState;
+  readonly connectionState?: RTCPeerConnectionState;
+  readonly signalingState?: RTCSignalingState;
+  /** Assigned only when diagnostics are enabled. */
+  onicegatheringstatechange?: ((event: Event) => void) | null;
+  onconnectionstatechange?: ((event: Event) => void) | null;
+  onsignalingstatechange?: ((event: Event) => void) | null;
+  /** Called only by the opt-in diagnostics to read the selected candidate pair. */
+  getStats?(): Promise<RTCStatsReport>;
   readonly localDescription: { readonly sdp: string } | null;
   onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null;
   oniceconnectionstatechange: ((event: Event) => void) | null;
@@ -122,6 +148,16 @@ export interface PeerSessionOptions {
   readonly RTCPeerConnection?: PeerConnectionConstructor;
   /** Defaults to the global timer functions. */
   readonly timers?: PeerTimers;
+  /**
+   * Opt-in connection diagnostics (`?rtcDebug=1`). When undefined, no extra handlers,
+   * `getStats` calls or timers are added.
+   */
+  readonly diagnostics?: DiagnosticsSink;
+  /**
+   * Diagnostics A/B switch: the Offerer creates no Interaction_Channel and the Answerer
+   * accepts none. Negotiation is otherwise unchanged.
+   */
+  readonly disableDataChannel?: boolean;
 }
 
 export interface PeerSession {
@@ -189,6 +225,43 @@ function closeChannel(channel: RTCDataChannel): void {
   }
 }
 
+type SelectedPairEvent = Extract<DiagnosticsEvent, { kind: 'selected-pair' }>;
+
+/**
+ * Reads the selected candidate pair from a stats report: the transport's
+ * `selectedCandidatePairId`, else a `succeeded` and `nominated` candidate pair. Only
+ * `candidateType` and `protocol` are read; the recorder re-checks both against its allowlists.
+ */
+function readSelectedPair(report: RTCStatsReport): SelectedPairEvent | null {
+  const stats = new Map<string, Record<string, unknown>>();
+  report.forEach((entry: Record<string, unknown>) => {
+    if (typeof entry['id'] === 'string') stats.set(entry['id'], entry);
+  });
+  let pair: Record<string, unknown> | undefined;
+  for (const entry of stats.values()) {
+    const id = entry['selectedCandidatePairId'];
+    if (entry['type'] === 'transport' && typeof id === 'string') {
+      pair = stats.get(id);
+      if (pair !== undefined) break;
+    }
+  }
+  pair ??= [...stats.values()].find(
+    (entry) => entry['type'] === 'candidate-pair' && entry['state'] === 'succeeded' && entry['nominated'] === true,
+  );
+  if (pair === undefined) return null;
+  const localId = pair['localCandidateId'];
+  const remoteId = pair['remoteCandidateId'];
+  const local = typeof localId === 'string' ? stats.get(localId) : undefined;
+  const remote = typeof remoteId === 'string' ? stats.get(remoteId) : undefined;
+  if (local === undefined || remote === undefined) return null;
+  return {
+    kind: 'selected-pair',
+    localType: local['candidateType'] as CandidateType,
+    remoteType: remote['candidateType'] as CandidateType,
+    protocol: local['protocol'] as CandidateProtocol,
+  };
+}
+
 interface SenderSlot {
   /** Real sender once bound (Offerer: at creation; Answerer: after the remote offer). */
   sender: RTCRtpSender | null;
@@ -229,8 +302,22 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
   /** Generation at which this Offerer last sent `restart-ice`. */
   let restartRequestedGen: number | null = null;
   let graceTimer: unknown = null;
+  const diagnostics = options.diagnostics;
+  const disableDataChannel = options.disableDataChannel === true;
 
   const pc = new Ctor(buildRtcConfiguration(options.iceConfig, privacyMode));
+
+  /** Records one diagnostics event; a no-op without a sink. A failing sink never breaks RTC. */
+  function note(event: DiagnosticsEvent): void {
+    if (diagnostics === undefined) return;
+    try {
+      diagnostics.record(event);
+    } catch {
+      // Diagnostics are best-effort and never logged.
+    }
+  }
+
+  note({ kind: 'peer-created', role, gen: options.gen, matchRef: matchRef(matchId) });
 
   // Initial negotiation carries both m-lines: the reserved Audio_Transceiver (with the
   // Microphone_Track when granted) and the outgoing video (R10.4). Later track changes
@@ -248,7 +335,8 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
     videoSlot.sender = pc.addTransceiver(options.videoTrack ?? 'video', { direction: 'sendrecv' }).sender;
     // The Interaction_Channel is created before the first offer so that offer negotiates
     // it (R1.1). A missing or throwing createDataChannel leaves video chat unaffected (R7.5).
-    if (typeof pc.createDataChannel === 'function') {
+    // `disableDataChannel` (diagnostics A/B switch) skips it the same way.
+    if (!disableDataChannel && typeof pc.createDataChannel === 'function') {
       try {
         const channel = pc.createDataChannel(INTERACTION_CHANNEL_LABEL, { ordered: true });
         options.onDataChannel?.(channel);
@@ -360,8 +448,103 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
     startGrace();
   }
 
+  // ---------------------------------------------------------------- diagnostics only
+
+  let statsTimer: unknown = null;
+  let statsStarted = false;
+  let statsPolls = 0;
+
+  function noteState(machine: StateMachine, value: string | undefined): void {
+    if (diagnostics === undefined || value === undefined) return;
+    note({ kind: 'state', machine, value });
+  }
+
+  function noteCandidate(side: 'local' | 'remote', candidate: string): void {
+    if (diagnostics === undefined) return;
+    note({ kind: 'candidate', side, ...summarizeCandidate(candidate) });
+  }
+
+  /**
+   * Wraps one SDP step. Without a sink it returns the step's own promise unchanged.
+   * With a sink it records ok, or the error name only, and rethrows to the caller's `catch`.
+   */
+  function sdpStep<T>(step: SdpStep, run: () => Promise<T>): Promise<T> {
+    if (diagnostics === undefined) return run();
+    const failed = (error: unknown): never => {
+      note({ kind: 'sdp', step, ok: false, errorName: errorName(error) });
+      throw error;
+    };
+    let pending: Promise<T>;
+    try {
+      pending = run();
+    } catch (error: unknown) {
+      return failed(error);
+    }
+    return pending.then((result) => {
+      note({ kind: 'sdp', step, ok: true });
+      return result;
+    }, failed);
+  }
+
+  function clearStatsTimer(): void {
+    if (statsTimer !== null) {
+      timers.clearTimeout(statsTimer);
+      statsTimer = null;
+    }
+  }
+
+  /** First `connected` or `failed`: reads the selected pair at most `STATS_POLL_MAX` times. */
+  function startStatsPoll(): void {
+    if (diagnostics === undefined || statsStarted || closed || typeof pc.getStats !== 'function') return;
+    statsStarted = true;
+    void pollStats();
+  }
+
+  async function pollStats(): Promise<void> {
+    statsTimer = null;
+    if (closed || typeof pc.getStats !== 'function') return;
+    statsPolls += 1;
+    let pair: SelectedPairEvent | null = null;
+    try {
+      pair = readSelectedPair(await pc.getStats());
+    } catch {
+      // Stats unavailable: counts as a poll without a pair.
+    }
+    if (closed) return;
+    if (pair !== null) {
+      note(pair);
+      return;
+    }
+    if (statsPolls >= STATS_POLL_MAX) {
+      note({ kind: 'selected-pair', none: true });
+      return;
+    }
+    statsTimer = timers.setTimeout(() => void pollStats(), STATS_POLL_INTERVAL_MS);
+  }
+
+  function pollOnSettled(value: string | undefined): void {
+    if (value === 'connected' || value === 'completed' || value === 'failed') startStatsPoll();
+  }
+
+  if (diagnostics !== undefined) {
+    pc.onicegatheringstatechange = () => {
+      if (!closed) noteState('iceGathering', pc.iceGatheringState);
+    };
+    pc.onconnectionstatechange = () => {
+      if (closed) return;
+      noteState('connection', pc.connectionState);
+      pollOnSettled(pc.connectionState);
+    };
+    pc.onsignalingstatechange = () => {
+      if (!closed) noteState('signaling', pc.signalingState);
+    };
+  }
+
+  // ---------------------------------------------------------------- handlers
+
   pc.onicecandidate = (event) => {
     if (closed || event.candidate === null || event.candidate.candidate === '') return;
+    noteCandidate('local', event.candidate.candidate);
     send({
       v: PROTOCOL_VERSION,
       type: 'ice',
@@ -370,12 +553,18 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
       candidate: toWireCandidate(event.candidate),
     });
   };
-  pc.oniceconnectionstatechange = () => onIceStateChange();
+  pc.oniceconnectionstatechange = () => {
+    if (diagnostics !== undefined && !closed) {
+      noteState('iceConnection', pc.iceConnectionState);
+      pollOnSettled(pc.iceConnectionState);
+    }
+    onIceStateChange();
+  };
   pc.ontrack = (event) => {
     if (closed) return;
     options.onRemoteTrack?.(event.track, event.streams);
   };
-  if (role === 'answerer') {
+  if (role === 'answerer' && !disableDataChannel) {
     // Only the first channel with the expected label is passed on; any other is closed (R1.3).
     let channelAccepted = false;
     pc.ondatachannel = (event) => {
@@ -391,6 +580,7 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
 
   function applyCandidate(message: Extract<InboundSignal, { type: 'ice' }>, token: SignalTarget): void {
     if (!isCurrent(token)) return;
+    noteCandidate('remote', message.candidate.candidate);
     // The browser queues addIceCandidate calls in call order, so arrival order is kept.
     pc.addIceCandidate(toCandidateInit(message.candidate)).catch(() => {
       // Malformed or obsolete candidate: dropped. Candidate content is never logged (R15.2).
@@ -409,9 +599,9 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
     if (role !== 'offerer' || closed || isTerminal()) return;
     const token = scope;
     try {
-      const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : {});
+      const offer = await sdpStep('createOffer', () => pc.createOffer(iceRestart ? { iceRestart: true } : {}));
       if (!isCurrent(token)) return;
-      await pc.setLocalDescription(offer);
+      await sdpStep('setLocalDescription', () => pc.setLocalDescription(offer));
       if (!isCurrent(token)) return;
       const sdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
       send({ v: PROTOCOL_VERSION, type: 'offer', matchId: token.matchId, gen: token.gen, sdp });
@@ -422,14 +612,14 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
 
   async function onOffer(sdp: string, token: SignalTarget): Promise<void> {
     try {
-      await pc.setRemoteDescription({ type: 'offer', sdp });
+      await sdpStep('setRemoteDescription', () => pc.setRemoteDescription({ type: 'offer', sdp }));
       if (!isCurrent(token)) return;
       await bindAnswererSenders();
       if (!isCurrent(token)) return;
       remoteDescriptionApplied(token);
-      const answer = await pc.createAnswer();
+      const answer = await sdpStep('createAnswer', () => pc.createAnswer());
       if (!isCurrent(token)) return;
-      await pc.setLocalDescription(answer);
+      await sdpStep('setLocalDescription', () => pc.setLocalDescription(answer));
       if (!isCurrent(token)) return;
       const localSdp = pc.localDescription?.sdp ?? answer.sdp ?? '';
       send({ v: PROTOCOL_VERSION, type: 'answer', matchId: token.matchId, gen: token.gen, sdp: localSdp });
@@ -440,7 +630,7 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
 
   async function onAnswer(sdp: string, token: SignalTarget): Promise<void> {
     try {
-      await pc.setRemoteDescription({ type: 'answer', sdp });
+      await sdpStep('setRemoteDescription', () => pc.setRemoteDescription({ type: 'answer', sdp }));
       if (!isCurrent(token)) return;
       remoteDescriptionApplied(token);
     } catch {
@@ -508,12 +698,18 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
       if (closed) return;
       const wasOnScope = routerOnScope();
       clearGrace();
+      clearStatsTimer();
       state = { kind: 'closed' };
       closed = true;
       pc.onicecandidate = null;
       pc.oniceconnectionstatechange = null;
       pc.ontrack = null;
       pc.ondatachannel = null;
+      if (diagnostics !== undefined) {
+        pc.onicegatheringstatechange = null;
+        pc.onconnectionstatechange = null;
+        pc.onsignalingstatechange = null;
+      }
       try {
         pc.close();
       } catch {

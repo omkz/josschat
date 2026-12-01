@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { loadEnv } from 'vite';
@@ -30,6 +31,24 @@ function parseAllowedHosts(raw: string | undefined): string[] {
 }
 
 /**
+ * Short commit of the build for the opt-in RTC diagnostics header. Falls back to
+ * 'unknown' when git is unavailable or the output is not a plain commit hash.
+ */
+function buildCommit(): string {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+    }).trim();
+    return /^[0-9a-f]{7,40}$/.test(out) ? out : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
  * Dev_Proxy target: the API_Server's loopback address. Follows the same
  * HOST/PORT variables the API reads (defaults 127.0.0.1:8787), so a changed
  * port in the root `.env` keeps both sides in sync.
@@ -48,6 +67,7 @@ export default defineConfig(({ mode }) => {
   const apiTarget = apiProxyTarget(env);
   return {
     plugins: [svelte()],
+    define: { __JOSSCHAT_COMMIT__: JSON.stringify(buildCommit()) },
     // Component tests mount Svelte in jsdom, which needs Svelte's browser build.
     resolve: process.env['VITEST'] ? { conditions: ['browser'] } : undefined,
     server: {
