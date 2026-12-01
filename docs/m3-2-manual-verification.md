@@ -9,10 +9,13 @@ switch. The M3.1 cross-screen procedure is in
 
 ## Status
 
-**Manual checks for the current build: one partial observation, no row
-passed.** Every row in the manual results record is "pending". The only
-report for the current build is under "Observations for the current build";
-it does not cover a full check. Observations reported against an earlier
+**Manual checks for the current build: partial observations for G02, G04,
+G05 and G07; no row passed.** Every device cell in the manual results record
+is "pending". The user's reports for the current build are under
+"Observations for the current build". They do not name the device that
+performed the gesture checks, and the results table has one column per
+device, so the confirmed results are recorded in Notes only. G01, G03, G06
+and G08 to G11 were not reported. Observations reported against an earlier
 build are kept separately under "Observations against the previous timing".
 
 Rules for this record:
@@ -69,11 +72,9 @@ combo-reset fix below): "Manual browser testing confirms that the Fireball
 combo now works". The full Open_Palm → Fist → Open_Palm combo released a
 Fireball in Gesture_Mode.
 
-Not reported: device, browser and browser version, date, whether the run
-was inside a Match with a partner, and anything about the receiver side.
-G02 requires a Match and delivery to B, so this is recorded as a partial
-observation in the G02 Notes and G02 stays "pending". No other check was
-reported.
+Not reported in that first report: device, browser and browser version,
+date, whether the run was inside a Match with a partner, and anything about
+the receiver side.
 
 Fix in this build: the summon or charge disappearing after about 1–2 s was
 caused by the HomeView Combo_Reset effect running on every chat controller
@@ -82,6 +83,31 @@ on each publish. The effect now depends only on the primitive `matchId` and
 `kind` values and resets the combo only when one of them changes. A
 regression test in `homeView.render.test.ts` covers a publish that keeps the
 Match and kind.
+
+### Second report: Linux desktop Chrome and Pixel 7 Android Chrome
+
+Recorded: date not reported. Source: the user's report of a manual run on
+Linux desktop Chrome and Pixel 7 Android Chrome: "Manual testing on Linux
+desktop Chrome and Pixel 7 Android Chrome was successful. Confirmed: WebRTC
+video chat. Cross-screen Fireball delivery. Full Fireball gesture combo.
+Long summon and long charge. Victory gesture and Ghost toggle."
+
+Confirmed by this report:
+
+- Full Open_Palm → Fist → Open_Palm combo (G02, partial).
+- Cross-screen Fireball delivery between the two devices (G02 receiver
+  side, partial; see M02/M03 in the M3.1 record).
+- Long summon (G04) and long charge (G05). Hold durations were not
+  reported.
+- Victory_Gesture Ghost toggle (G07 step 1 only).
+
+Not reported: date, commit hash, Chrome versions, network setup, which
+device performed the gesture checks, the direction of Fireball delivery,
+orientation, whether the combo release itself produced the delivered
+Fireball, the G02 Ghost-transformed repeat and other-hand step, and the G07
+mid-combo ignore. Because the performing device is not known and the table
+has one column per device, no device cell is marked "pass"; the confirmed
+parts are in the Notes of G02, G04, G05 and G07.
 
 ## Automated results
 
@@ -233,12 +259,12 @@ The earlier charge-timeout check no longer applies.
 | Check | Desktop Chrome (primary) | Android Chrome | Notes |
 | --- | --- | --- | --- |
 | G01 Gesture_Mode default and no instructions | pending | pending (best effort) | |
-| G02 Full combo in a Match | pending | pending (best effort) | Partial observation, current build: user confirmed the local full combo releases a Fireball in Gesture_Mode. Match/partner side, receiver, device and browser not recorded. |
+| G02 Full combo in a Match | pending | pending (best effort) | Partial observations, current build. First report: local full combo releases a Fireball in Gesture_Mode (device not recorded). Second report (date not reported; Linux desktop Chrome + Pixel 7 Android Chrome): full combo confirmed and cross-screen Fireball delivery confirmed. Not reported: performing device, delivery direction, that the delivered Fireball came from the combo release, receiver seeing summon/charge visuals, Ghost-transformed repeat, other-hand step. |
 | G03 Quick release | pending | pending (best effort) | |
-| G04 Long summon (no timeout) | pending | pending (best effort) | |
-| G05 Long charge (no timeout) | pending | pending (best effort) | |
+| G04 Long summon (no timeout) | pending | pending (best effort) | Observed pass, device not reported (second report, date not reported; Linux desktop Chrome + Pixel 7 Android Chrome). Hold duration not reported. Device cells stay pending because the performing device is unknown. |
+| G05 Long charge (no timeout) | pending | pending (best effort) | Observed pass, device not reported (second report, date not reported; Linux desktop Chrome + Pixel 7 Android Chrome). Hold duration not reported. Device cells stay pending because the performing device is unknown. |
 | G06 Cooldown | pending | pending (best effort) | |
-| G07 Victory toggle and mid-combo ignore | pending | pending (best effort) | |
+| G07 Victory toggle and mid-combo ignore | pending | pending (best effort) | Partial observation (second report, date not reported; Linux desktop Chrome + Pixel 7 Android Chrome): step 1 Victory_Gesture Ghost toggle confirmed, device not reported. Step 2 mid-combo ignore not reported, pending. |
 | G08 Face_Model lazy load | pending | pending (best effort) | |
 | G09 Tracking switch defaults and off state | pending | pending (best effort) | |
 | G10 Unavailable message | pending | pending (best effort) | |

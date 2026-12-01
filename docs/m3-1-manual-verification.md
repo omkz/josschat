@@ -10,9 +10,21 @@ Home_View procedure is in [`m2-5-manual-verification.md`](m2-5-manual-verificati
 
 ## Status
 
-**Manual checks: not run.** Every row in the manual results record is
-"pending". This document claims nothing about cross-screen interaction on a
-real device or browser until a row is filled in from a real run.
+**Manual checks: partial observations for M02, M03 and M08; no row fully
+passed.** The user reported working WebRTC video chat and cross-screen
+Fireball delivery between Linux desktop Chrome and Pixel 7 Android Chrome
+(see "Recorded results" below). The direction of delivery and the other
+expected results of those rows were not reported, so every device cell
+except the video chat part of M08 is still "pending". M01 and M04 to M07
+were not reported and stay "pending".
+
+### Recorded results
+
+Recorded: date not reported. Source: the user's report of a manual run on
+Linux desktop Chrome and Pixel 7 Android Chrome: "Manual testing on Linux
+desktop Chrome and Pixel 7 Android Chrome was successful. Confirmed: WebRTC
+video chat. Cross-screen Fireball delivery." Commit hash, Chrome versions,
+orientation, Home_Effect and network setup were not reported.
 
 Rules for this record:
 
@@ -188,13 +200,13 @@ DevTools console snippet before the Match:
 | Check | Desktop Chrome (primary) | Android Chrome | Notes |
 | --- | --- | --- | --- |
 | M01 Button availability | pending | pending (best effort) | |
-| M02 Throw A → B | pending | pending (best effort) | |
-| M03 Throw B → A | pending | pending (best effort) | |
+| M02 Throw A → B | pending | pending (best effort) | Partial observation (date not reported): user confirmed cross-screen Fireball delivery between Linux desktop Chrome and Pixel 7 Android Chrome. Direction not reported, so this row stays pending. Live region announcements, press during flight, mirroring, Home_Effect repeats (None, Ghost, Spell), commit, Chrome versions, orientation and network setup not reported. |
+| M03 Throw B → A | pending | pending (best effort) | Partial observation (date not reported): same report as M02. Direction not reported, so this row stays pending; the report does not show that delivery worked in both directions. |
 | M04 Both split orientations | pending | pending (best effort) | |
 | M05 Next and Stop during a flight | pending | pending (best effort) | |
 | M06 Reduced motion | pending | pending (best effort) | |
 | M07 Forced channel failure while video continues | pending | pending (best effort) | |
-| M08 Ordinary video chat | n/a | pending (required) | |
+| M08 Ordinary video chat | n/a | partial: video chat pass (Pixel 7); audio, mute, camera off, Next and Stop pending (required) | Partial observation (date not reported): user confirmed WebRTC video chat between Linux desktop Chrome (partner) and Pixel 7 Android Chrome. Audio, mute, camera off, Next and Stop were not reported separately and stay pending. Commit, Chrome versions, orientation and network setup not reported. |
 
 For each filled-in row, add to Notes: date, commit hash, Chrome version on
 both devices, device model or OS, orientation, Home_Effect and network setup.
