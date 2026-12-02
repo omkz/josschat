@@ -1,77 +1,57 @@
 /**
- * Node.js entry point (R1.2, R1.4). Loads the config once, opens the database,
- * builds the shared runtime (`runtime.ts`) and listens on
- * `config.host:config.port`. The config loader already restricts HOST to
- * loopback outside production, so development never binds a public interface.
+ * Node.js entry point (R1.2, R1.4). Loads the config once, takes the shared
+ * Database_Lock, opens the database (`startup.ts`), builds the shared runtime
+ * (`runtime.ts`) and listens on `config.host:config.port`. The config loader
+ * already restricts HOST to loopback outside production, so development never
+ * binds a public interface.
  */
 import { serve } from '@hono/node-server';
 import { loadConfigOrExit } from './infrastructure/config';
-import { openDatabase, type DatabaseHandle } from './infrastructure/database/client';
 import { MIGRATIONS_FOLDER } from './infrastructure/database/migrate';
-import {
-  findPendingMigrations,
-  pendingMigrationsMessage,
-  type JournalEntry,
-} from './infrastructure/database/pendingMigrations';
 import { createLogger } from './infrastructure/logger';
+import { createShutdown } from './infrastructure/shutdown';
 import { createNodeWebSocket } from './infrastructure/websocket';
 import { createIceCredentialProvider, IceConfigurationError } from './infrastructure/ice/iceCredentialProvider';
 import { createAuth } from './modules/auth/auth';
 import { createServerRuntime } from './runtime';
+import { buildServicesOrRelease, openApiStorage, StartupFailure } from './startup';
 
 const config = loadConfigOrExit();
 const logger = createLogger();
 
-/**
- * Opens the database and refuses to start while migrations are pending (R2.3).
- * Messages name only the command and migration tags, never paths or secrets.
- */
-function openDatabaseOrExit(): DatabaseHandle {
-  let handle: DatabaseHandle;
-  try {
-    handle = openDatabase(config.databaseFile);
-  } catch {
-    console.error('Database: cannot open JOSSCHAT_DATABASE_FILE');
-    process.exit(1);
-  }
-  let pending: JournalEntry[];
-  try {
-    pending = findPendingMigrations(handle.db, MIGRATIONS_FOLDER);
-  } catch {
-    handle.close();
-    console.error('Database: cannot read migration state');
-    process.exit(1);
-  }
-  if (pending.length > 0) {
-    handle.close();
-    console.error(pendingMigrationsMessage(pending));
-    process.exit(1);
-  }
-  return handle;
+const storage = openApiStorage(config.databaseFile, MIGRATIONS_FOLDER);
+if (!storage.ok) {
+  console.error(storage.message);
+  process.exit(1);
 }
+const { database, lock } = storage.value;
 
-/** Kept open for the process lifetime and closed on shutdown after the server stops. */
-const database = openDatabaseOrExit();
-const auth = createAuth({ db: database.db, config, logger });
-/** Fails startup with a message that names no URL or secret. */
-function createIceCredentialProviderOrExit() {
+const services = buildServicesOrRelease(storage.value, () => {
+  const auth = createAuth({ db: database.db, config, logger });
+  let ice;
   try {
-    return createIceCredentialProvider(config);
+    ice = createIceCredentialProvider(config);
   } catch (error) {
-    console.error(error instanceof IceConfigurationError ? `ICE: ${error.message}` : 'ICE: invalid configuration');
-    process.exit(1);
+    throw new StartupFailure(
+      error instanceof IceConfigurationError ? `ICE: ${error.message}` : 'ICE: invalid configuration',
+    );
   }
-}
-const iceCredentialProvider = createIceCredentialProviderOrExit();
-const webSocket = createNodeWebSocket();
-const runtime = createServerRuntime({
-  config,
-  logger,
-  db: database.db,
-  auth,
-  ice: iceCredentialProvider,
-  upgradeWebSocket: webSocket.upgradeWebSocket,
+  const webSocket = createNodeWebSocket();
+  const runtime = createServerRuntime({
+    config,
+    logger,
+    db: database.db,
+    auth,
+    ice,
+    upgradeWebSocket: webSocket.upgradeWebSocket,
+  });
+  return { webSocket, runtime };
 });
+if (!services.ok) {
+  console.error(services.message);
+  process.exit(1);
+}
+const { webSocket, runtime } = services.value;
 
 const server = serve(
   {
@@ -86,24 +66,23 @@ const server = serve(
 );
 runtime.start();
 
+const { shutdown } = createShutdown({
+  closeServer: (callback) => {
+    server.close(() => callback());
+  },
+  stopRuntime: () => runtime.stop(),
+  closeDatabase: () => database.close(),
+  releaseLock: () => lock.release(),
+  logger,
+  exit: (code) => process.exit(code),
+});
+
 server.on('error', (error: NodeJS.ErrnoException) => {
   // Only the errno code (e.g. `eaddrinuse`) is logged, never the message.
   const code = typeof error.code === 'string' ? error.code.toLowerCase() : 'unknown';
   logger.error('server.error', { code });
-  process.exit(1);
+  shutdown('error');
 });
 
-let shuttingDown = false;
-function shutdown(): void {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  logger.info('server.stopping');
-  runtime.stop();
-  server.close(() => {
-    database.close();
-    process.exit(0);
-  });
-}
-
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => shutdown('signal'));
+process.on('SIGTERM', () => shutdown('signal'));

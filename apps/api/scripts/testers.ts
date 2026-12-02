@@ -13,10 +13,12 @@
  *
  * Exit codes: 0 success, 1 failure, 2 usage error, 130 prompt cancelled.
  */
+import { existsSync } from 'node:fs';
 import { ConfigError, loadConfig, type ApiConfig } from '../src/infrastructure/config';
-import { openDatabase, type DatabaseHandle } from '../src/infrastructure/database/client';
+import { type DatabaseHandle } from '../src/infrastructure/database/client';
 import { MIGRATIONS_FOLDER } from '../src/infrastructure/database/migrate';
-import { findPendingMigrations, pendingMigrationsMessage } from '../src/infrastructure/database/pendingMigrations';
+import { checkDatabaseForStartup } from '../src/infrastructure/database/startupCheck';
+import { acquireShared, LockRefusedError, type LockHandle } from '../src/infrastructure/lockFile';
 import { createLogger } from '../src/infrastructure/logger';
 import { createAuth } from '../src/modules/auth/auth';
 import {
@@ -96,26 +98,13 @@ function loadConfigOrNull(): ApiConfig | null {
   }
 }
 
-/** Opens the database only when every migration is applied (R2.3). */
+/** Opens the database only when it exists and every migration is applied (R2.3, R2.4). */
 function openMigratedDatabase(file: string): DatabaseHandle | null {
-  let handle: DatabaseHandle;
-  try {
-    handle = openDatabase(file);
-  } catch {
-    io.err('Database: cannot open JOSSCHAT_DATABASE_FILE');
-    return null;
-  }
-  try {
-    const pending = findPendingMigrations(handle.db, MIGRATIONS_FOLDER);
-    if (pending.length === 0) return handle;
-    io.err(pendingMigrationsMessage(pending));
-  } catch {
-    io.err('Database: cannot read migration state');
-  }
-  handle.close();
+  const result = checkDatabaseForStartup(file, MIGRATIONS_FOLDER);
+  if (result.ok) return result.handle;
+  io.err(result.message);
   return null;
 }
-
 async function main(argv: readonly string[]): Promise<number> {
   if (resolveCommand(argv) === null) {
     io.err(usage(PROGRAM));
@@ -123,8 +112,22 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   const config = loadConfigOrNull();
   if (config === null) return EXIT_FAILURE;
+  // Shared Database_Lock, taken only for an existing file so that a missing
+  // file is reported by the startup check without creating lock directories.
+  let lock: LockHandle | undefined;
+  if (existsSync(config.databaseFile)) {
+    try {
+      lock = acquireShared(config.databaseFile, 'operator');
+    } catch (error) {
+      io.err(error instanceof LockRefusedError ? error.message : 'Cannot acquire the database lock.');
+      return EXIT_FAILURE;
+    }
+  }
   const database = openMigratedDatabase(config.databaseFile);
-  if (database === null) return EXIT_FAILURE;
+  if (database === null) {
+    lock?.release();
+    return EXIT_FAILURE;
+  }
   try {
     // Better Auth warnings go to stderr as fixed `auth.library-log` events.
     const logger = createLogger({ sink: (_level, line) => process.stderr.write(`${line}\n`) });
@@ -135,6 +138,7 @@ async function main(argv: readonly string[]): Promise<number> {
     return EXIT_FAILURE;
   } finally {
     database.close();
+    lock?.release();
   }
 }
 
