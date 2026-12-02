@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { loadEnv } from 'vite';
+import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -60,13 +61,32 @@ function apiProxyTarget(env: Record<string, string>): string {
   return `http://${urlHost}:${port}`;
 }
 
+/**
+ * Emits the repository-root THIRD_PARTY_NOTICES.md (single source of truth)
+ * into the build output as /THIRD_PARTY_NOTICES.txt, so browsers that receive
+ * the bundled third-party code can read its notices. Build only; no UI link.
+ */
+function thirdPartyNotices(): Plugin {
+  return {
+    name: 'josschat-third-party-notices',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'THIRD_PARTY_NOTICES.txt',
+        source: readFileSync(new URL('../../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8'),
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   // Reads the root `.env` and the process environment. Prefix '' is safe here:
   // these values configure the dev server and are never exposed to client code.
   const env = loadEnv(mode, repoRoot, '');
   const apiTarget = apiProxyTarget(env);
   return {
-    plugins: [svelte()],
+    plugins: [svelte(), thirdPartyNotices()],
     define: { __JOSSCHAT_COMMIT__: JSON.stringify(buildCommit()) },
     // Component tests mount Svelte in jsdom, which needs Svelte's browser build.
     resolve: process.env['VITEST'] ? { conditions: ['browser'] } : undefined,
