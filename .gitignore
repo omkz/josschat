@@ -20,6 +20,13 @@ dist/
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
+# Backups, operator lock files/dirs, stale-lock quarantine and restore temp files
+apps/api/backups/
+*.lock
+*.locks/
+*.stale-*
+*.restore.tmp
+
 # Test output
 coverage/
 test-results/

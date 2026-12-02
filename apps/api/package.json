@@ -9,6 +9,10 @@
     "dev": "NODE_ENV=development tsx watch --env-file-if-exists=../../.env src/index.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --env-file-if-exists=../../.env src/infrastructure/database/migrateCli.ts",
+    "db:backup": "tsx --env-file-if-exists=../../.env src/infrastructure/database/backupCli.ts",
+    "db:restore": "tsx --env-file-if-exists=../../.env src/infrastructure/database/restoreCli.ts",
+    "db:check": "tsx --env-file-if-exists=../../.env src/infrastructure/database/checkCli.ts",
+    "db:prune": "tsx --env-file-if-exists=../../.env src/infrastructure/database/pruneCli.ts",
     "testers": "tsx --env-file-if-exists=../../.env scripts/testers.ts"
   },
   "dependencies": {

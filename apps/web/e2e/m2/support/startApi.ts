@@ -1,8 +1,8 @@
 /**
  * Playwright `webServer` command for the M2 e2e project (Requirement 17.7).
  *
- * Applies the migrations to a fresh SQLite database in the per-run temp
- * directory, then starts the real API_Server (`apps/api/src/index.ts`) on
+ * Creates and migrates a fresh SQLite database in the per-run temp directory
+ * through `db:migrate --init`, then starts the real API_Server (`apps/api/src/index.ts`) on
  * loopback with the e2e environment from `environment.ts`. On SIGTERM/SIGINT
  * it stops the API and deletes the temp directory.
  *
@@ -19,7 +19,7 @@ function cleanup(): void {
   rmSync(tempDir, { recursive: true, force: true });
 }
 
-const migration = spawnSync(TSX_BIN, ['src/infrastructure/database/migrateCli.ts'], {
+const migration = spawnSync(TSX_BIN, ['src/infrastructure/database/migrateCli.ts', '--init'], {
   cwd: API_DIR,
   env,
   stdio: 'inherit',
