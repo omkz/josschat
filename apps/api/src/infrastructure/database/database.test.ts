@@ -33,7 +33,7 @@ function insertUser(h: DatabaseHandle, id: string): void {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'josschat-db-'));
   file = join(dir, 'test.db');
-  handle = openDatabase(file);
+  handle = openDatabase(file, { mode: 'create' });
   runMigrations(handle.db);
 });
 
@@ -106,7 +106,7 @@ describe('database migrations', () => {
       .run();
     handle.close();
 
-    handle = openDatabase(file);
+    handle = openDatabase(file, { mode: 'existing' });
     expect(findPendingMigrations(handle.db, MIGRATIONS_FOLDER)).toEqual([]);
     expect(handle.db.select().from(user).all().map((row) => row.id).sort()).toEqual(['u1', 'u2']);
     expect(handle.db.select().from(attestation).all()).toEqual([{ id: 'a1', userId: 'u1', termsVersion: 1, attestedAt: at }]);

@@ -50,7 +50,7 @@ interface Harness {
 }
 
 function createHarness(dir: string, mode: Mode = 'test'): Harness {
-  const handle = openDatabase(join(dir, 'test.db'));
+  const handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
   runMigrations(handle.db);
   const config = loadConfig(baseEnv(dir, mode));
   const logger = createLogger({ sink: () => undefined });
@@ -213,7 +213,7 @@ describe('Operator_Script process (R3.4, R3.14)', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'josschat-testers-cli-'));
-    handle = openDatabase(join(dir, 'test.db'));
+    handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
     runMigrations(handle.db);
   });
 

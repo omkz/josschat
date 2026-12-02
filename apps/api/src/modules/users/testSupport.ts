@@ -29,7 +29,7 @@ export interface UsersTestContext {
 
 export function createUsersTestContext(): UsersTestContext {
   const dir = mkdtempSync(join(tmpdir(), 'josschat-users-'));
-  const handle = openDatabase(join(dir, 'test.db'));
+  const handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
   runMigrations(handle.db);
   const config = loadConfig({
     NODE_ENV: 'test',

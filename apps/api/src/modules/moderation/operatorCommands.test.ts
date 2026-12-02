@@ -59,7 +59,7 @@ describe('operator moderation commands (temporary database)', () => {
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'josschat-moderation-cli-'));
-    handle = openDatabase(join(dir, 'test.db'));
+    handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
     runMigrations(handle.db);
     const config = loadConfig({
       NODE_ENV: 'test',

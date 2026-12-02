@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 import {
   ConfigError,
@@ -5,15 +8,19 @@ import {
   DEFAULT_PORT,
   loadConfig,
   loadConfigOrExit,
+  parseRuntimeMode,
+  validateDatabaseFilePath,
   type EnvSource,
 } from './config';
 
 const AUTH_SECRET = 'a'.repeat(32) + '-auth-secret-value';
 const TURN_SECRET = 'turn-shared-secret-value';
+// Absolute so production-mode cases pass the Database_File path rule.
+const DATABASE_FILE = join(tmpdir(), 'josschat-config-test', 'josschat.db');
 
 const validEnv: EnvSource = {
   NODE_ENV: 'development',
-  JOSSCHAT_DATABASE_FILE: './data/josschat.db',
+  JOSSCHAT_DATABASE_FILE: DATABASE_FILE,
   BETTER_AUTH_SECRET: AUTH_SECRET,
   JOSSCHAT_ALLOWED_ORIGINS: 'http://localhost:5173',
   JOSSCHAT_STUN_URLS: 'stun:stun.example.com:3478',
@@ -34,7 +41,7 @@ describe('loadConfig', () => {
     const config = loadConfig(validEnv);
     expect(config).toEqual({
       mode: 'development',
-      databaseFile: './data/josschat.db',
+      databaseFile: DATABASE_FILE,
       betterAuthSecret: AUTH_SECRET,
       allowedOrigins: ['http://localhost:5173'],
       devAllowedHosts: [],
@@ -107,6 +114,43 @@ describe('loadConfig', () => {
   it('treats an unset NODE_ENV as production and rejects unknown modes', () => {
     expect(loadConfig({ ...validEnv, NODE_ENV: undefined, HOST: '0.0.0.0' }).mode).toBe('production');
     expect(configError({ ...validEnv, NODE_ENV: 'staging' }).variables).toEqual(['NODE_ENV']);
+  });
+
+  it('rejects a relative JOSSCHAT_DATABASE_FILE in production, including unset NODE_ENV', () => {
+    for (const mode of ['production', undefined]) {
+      const error = configError({
+        ...validEnv,
+        NODE_ENV: mode,
+        HOST: '0.0.0.0',
+        JOSSCHAT_DATABASE_FILE: './data/secret-dir/josschat.db',
+      });
+      expect(error.variables).toEqual(['JOSSCHAT_DATABASE_FILE']);
+      expect(error.message).not.toContain('secret-dir');
+    }
+  });
+
+  it('accepts a relative JOSSCHAT_DATABASE_FILE in development and test', () => {
+    for (const mode of ['development', 'test']) {
+      expect(loadConfig({ ...validEnv, NODE_ENV: mode, JOSSCHAT_DATABASE_FILE: './data/josschat.db' }).databaseFile).toBe(
+        './data/josschat.db',
+      );
+    }
+  });
+
+  it('parseRuntimeMode fails closed to production and rejects unknown values', () => {
+    expect(parseRuntimeMode(undefined)).toBe('production');
+    expect(parseRuntimeMode('  ')).toBe('production');
+    expect(parseRuntimeMode(' development ')).toBe('development');
+    expect(parseRuntimeMode('staging')).toBeNull();
+  });
+
+  it('validateDatabaseFilePath names only the variable', () => {
+    expect(validateDatabaseFilePath('production', 'rel/x.db')).toEqual({
+      variable: 'JOSSCHAT_DATABASE_FILE',
+      problem: 'must be an absolute path in production',
+    });
+    expect(validateDatabaseFilePath('production', DATABASE_FILE)).toBeNull();
+    expect(validateDatabaseFilePath('development', 'rel/x.db')).toBeNull();
   });
 
   it.each([

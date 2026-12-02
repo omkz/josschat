@@ -60,6 +60,49 @@ export function findPendingMigrations(db: AppDatabase, migrationsFolder: string)
   return journal.filter((entry) => lastApplied < entry.when);
 }
 
+export type SchemaState =
+  | { kind: 'empty' }
+  | { kind: 'current' }
+  | { kind: 'pending'; pending: JournalEntry[] }
+  | { kind: 'newer' };
+
+/**
+ * Classifies the database against the migrations folder.
+ * `empty`: no migrations table and no user tables. `newer`: the newest applied
+ * `created_at` is above the newest journal `when`. Read-only.
+ */
+export function getSchemaState(db: AppDatabase, migrationsFolder: string): SchemaState {
+  const journal = readJournal(migrationsFolder);
+  const tableExists = db.get<{ found: number } | undefined>(
+    sql`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ${DRIZZLE_MIGRATIONS_TABLE}`,
+  );
+  if (!tableExists) {
+    const userTable = db.get<{ found: number } | undefined>(
+      sql`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' LIMIT 1`,
+    );
+    return userTable ? { kind: 'pending', pending: journal } : { kind: 'empty' };
+  }
+
+  const last = db.get<{ created_at: number | string | null } | undefined>(
+    sql`SELECT created_at FROM ${sql.identifier(DRIZZLE_MIGRATIONS_TABLE)} ORDER BY created_at DESC LIMIT 1`,
+  );
+  if (last) {
+    const newestJournal = journal.reduce((max, entry) => Math.max(max, entry.when), -Infinity);
+    if (Number(last.created_at) > newestJournal) return { kind: 'newer' };
+  }
+
+  const pending = findPendingMigrations(db, migrationsFolder);
+  return pending.length > 0 ? { kind: 'pending', pending } : { kind: 'current' };
+}
+
+/** Error for a database whose schema is ahead of the code. Names no paths. */
+export function newerSchemaMessage(): string {
+  return (
+    'Database is newer than the code: it has applied migrations this version does not know. ' +
+    'Update the application code, or restore a Backup_File made by this version. No changes were made.'
+  );
+}
+
 /**
  * Startup error for pending migrations (R2.3). Names the migration command and
  * the pending tags only, never paths or secrets.

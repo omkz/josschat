@@ -10,6 +10,8 @@
  * it once and passes the result down; nothing else reads `process.env`.
  */
 
+import { isAbsolute } from 'node:path';
+
 import { normalizeIp } from './ipAddress';
 
 export type RuntimeMode = 'development' | 'test' | 'production';
@@ -98,11 +100,29 @@ function isBlank(raw: string | undefined): raw is undefined {
   return raw === undefined || raw.trim() === '';
 }
 
-function parseMode(raw: string | undefined): RuntimeMode | null {
+/**
+ * Parses NODE_ENV. Unset or blank fails closed to production; an unknown value
+ * returns null. Shared by the API and the database CLIs.
+ */
+export function parseRuntimeMode(raw: string | undefined): RuntimeMode | null {
   // Unset fails closed to production: Secure cookies, no dev tunnel origins.
   if (isBlank(raw)) return 'production';
   const value = raw.trim();
   return value === 'development' || value === 'test' || value === 'production' ? value : null;
+}
+
+/**
+ * Production needs a stable absolute Database_File path; a relative path would
+ * depend on the working directory. Returns a config issue naming only the
+ * variable, or null. A blank path is reported elsewhere as missing.
+ */
+export function validateDatabaseFilePath(mode: RuntimeMode, path: string): ConfigIssue | null {
+  const trimmed = path.trim();
+  if (mode !== 'production' || trimmed === '' || isAbsolute(trimmed)) return null;
+  return {
+    variable: 'JOSSCHAT_DATABASE_FILE',
+    problem: 'must be an absolute path in production',
+  };
 }
 
 function parseOrigin(raw: string, mode: RuntimeMode): boolean {
@@ -135,13 +155,15 @@ export function loadConfig(env: EnvSource): ApiConfig {
     issues.push({ variable, problem });
   };
 
-  const mode = parseMode(env['NODE_ENV']);
+  const mode = parseRuntimeMode(env['NODE_ENV']);
   if (mode === null) fail('NODE_ENV', 'must be one of development, test, production');
   const effectiveMode: RuntimeMode = mode ?? 'production';
 
   const databaseFileRaw = env['JOSSCHAT_DATABASE_FILE'];
   if (isBlank(databaseFileRaw)) fail('JOSSCHAT_DATABASE_FILE', 'missing (required)');
   const databaseFile = databaseFileRaw?.trim() ?? '';
+  const databasePathIssue = validateDatabaseFilePath(effectiveMode, databaseFile);
+  if (databasePathIssue !== null) fail(databasePathIssue.variable, databasePathIssue.problem);
 
   const authSecretRaw = env['BETTER_AUTH_SECRET'];
   if (isBlank(authSecretRaw)) {

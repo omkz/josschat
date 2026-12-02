@@ -17,11 +17,34 @@ export interface DatabaseHandle {
   close(): void;
 }
 
-export function openDatabase(file: string): DatabaseHandle {
-  const sqlite = new Database(file);
+/** How long a connection waits on a locked database before SQLITE_BUSY. */
+export const BUSY_TIMEOUT_MS = 5000;
+
+/**
+ * - `existing` (default): the file must exist; a missing path throws and creates nothing.
+ * - `create`: creates the file when missing. Only for initialization and tests.
+ * - `readonly`: the file must exist; no writes, no journal mode change.
+ */
+export type OpenMode = 'existing' | 'create' | 'readonly';
+
+export interface OpenDatabaseOptions {
+  readonly mode?: OpenMode;
+}
+
+export function openDatabase(file: string, options: OpenDatabaseOptions = {}): DatabaseHandle {
+  const mode = options.mode ?? 'existing';
+  const sqlite = new Database(
+    file,
+    mode === 'create'
+      ? { timeout: BUSY_TIMEOUT_MS }
+      : mode === 'readonly'
+        ? { readonly: true, fileMustExist: true, timeout: BUSY_TIMEOUT_MS }
+        : { fileMustExist: true, timeout: BUSY_TIMEOUT_MS },
+  );
   try {
-    sqlite.pragma('journal_mode = WAL');
+    if (mode !== 'readonly') sqlite.pragma('journal_mode = WAL');
     sqlite.pragma('foreign_keys = ON');
+    if (mode === 'readonly') sqlite.pragma('query_only = ON');
   } catch (error) {
     sqlite.close();
     throw error;

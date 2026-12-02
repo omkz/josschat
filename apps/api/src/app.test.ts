@@ -72,6 +72,7 @@ describe('Origin guard on /api (R5.3, R16.2)', () => {
   it('ignores dev tunnel hosts in production', async () => {
     const app = appFor({
       NODE_ENV: 'production',
+      JOSSCHAT_DATABASE_FILE: '/var/lib/josschat/test.db',
       HOST: '0.0.0.0',
       JOSSCHAT_ALLOWED_ORIGINS: 'https://chat.example.com',
     });

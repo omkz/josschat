@@ -3,15 +3,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDatabase, type DatabaseHandle } from './client';
-import { MIGRATE_COMMAND, MIGRATIONS_FOLDER, runMigrations } from './migrate';
-import { findPendingMigrations, pendingMigrationsMessage, readJournal } from './pendingMigrations';
+import { INIT_COMMAND, MIGRATE_COMMAND, MIGRATIONS_FOLDER, runMigrations } from './migrate';
+import {
+  findPendingMigrations,
+  getSchemaState,
+  newerSchemaMessage,
+  pendingMigrationsMessage,
+  readJournal,
+} from './pendingMigrations';
 
 let dir: string;
 let handle: DatabaseHandle;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'josschat-pending-'));
-  handle = openDatabase(join(dir, 'test.db'));
+  handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
 });
 
 afterEach(() => {
@@ -49,6 +55,50 @@ describe('findPendingMigrations', () => {
 
     runMigrations(handle.db, folder);
     expect(findPendingMigrations(handle.db, folder)).toEqual([]);
+  });
+});
+
+describe('getSchemaState', () => {
+  it('is empty for a new file without tables', () => {
+    expect(getSchemaState(handle.db, MIGRATIONS_FOLDER)).toEqual({ kind: 'empty' });
+  });
+
+  it('is current after the migrations ran', () => {
+    runMigrations(handle.db);
+    expect(getSchemaState(handle.db, MIGRATIONS_FOLDER)).toEqual({ kind: 'current' });
+  });
+
+  it('is pending with the entries when the journal is ahead', () => {
+    runMigrations(handle.db);
+    const folder = join(dir, 'drizzle');
+    cpSync(MIGRATIONS_FOLDER, folder, { recursive: true });
+    const journalFile = join(folder, 'meta', '_journal.json');
+    const journal = JSON.parse(readFileSync(journalFile, 'utf8')) as {
+      entries: { idx: number; when: number; tag: string }[];
+    };
+    const last = journal.entries[journal.entries.length - 1]!;
+    const extra = { ...last, idx: last.idx + 1, when: last.when + 1000, tag: '9999_test_extra' };
+    journal.entries.push(extra);
+    writeFileSync(journalFile, JSON.stringify(journal));
+
+    expect(getSchemaState(handle.db, folder)).toEqual({
+      kind: 'pending',
+      pending: [{ tag: extra.tag, when: extra.when }],
+    });
+  });
+
+  it('is newer when the database applied a migration the journal does not have', () => {
+    runMigrations(handle.db);
+    const newest = Math.max(...readJournal(MIGRATIONS_FOLDER).map((entry) => entry.when));
+    handle.sqlite
+      .prepare('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)')
+      .run('future', newest + 1000);
+
+    expect(getSchemaState(handle.db, MIGRATIONS_FOLDER)).toEqual({ kind: 'newer' });
+    const message = newerSchemaMessage();
+    expect(message).toContain('newer than the code');
+    expect(message).not.toContain(dir);
+    expect(INIT_COMMAND).toContain('--init');
   });
 });
 

@@ -60,7 +60,7 @@ describe('auth routes', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'josschat-auth-'));
-    handle = openDatabase(join(dir, 'test.db'));
+    handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
     runMigrations(handle.db);
     const config = loadConfig({
       NODE_ENV: 'test',

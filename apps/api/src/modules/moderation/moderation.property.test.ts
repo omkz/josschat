@@ -118,7 +118,7 @@ describe('Property 7: Report/block ends the Current_Match only for its partner',
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'josschat-moderation-pbt-'));
-    handle = openDatabase(join(dir, 'test.db'));
+    handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
     runMigrations(handle.db);
     const insert = handle.sqlite.prepare(
       'insert into user (id, name, email, email_verified, created_at, updated_at, role) values (?, ?, ?, 0, ?, ?, ?)',

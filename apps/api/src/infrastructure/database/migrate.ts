@@ -12,6 +12,9 @@ export const MIGRATIONS_FOLDER = resolve(dirname(fileURLToPath(import.meta.url))
 /** Command developers run to apply pending migrations. */
 export const MIGRATE_COMMAND = 'pnpm --filter @josschat/api db:migrate';
 
+/** Command that creates and migrates a new database file. */
+export const INIT_COMMAND = `${MIGRATE_COMMAND} --init`;
+
 /** Applies every pending migration in order; already-applied ones are skipped. */
 export function runMigrations(db: AppDatabase, migrationsFolder: string = MIGRATIONS_FOLDER): void {
   migrate(db, { migrationsFolder });

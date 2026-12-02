@@ -113,7 +113,7 @@ const harnesses: Harness[] = [];
 
 async function startServer(): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'josschat-moderation-'));
-  const handle = openDatabase(join(dir, 'test.db'));
+  const handle = openDatabase(join(dir, 'test.db'), { mode: 'create' });
   runMigrations(handle.db);
   const config = loadConfig({
     NODE_ENV: 'test',
