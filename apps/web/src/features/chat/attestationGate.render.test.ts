@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 function meWith(current: boolean): Me {
-  return { user: { id: 'u1', email: 'tester@example.com' }, attestation: { current, termsVersion: 1 } };
+  return { user: { id: 'u1', email: 'tester@example.com', role: 'user' }, attestation: { current, termsVersion: 1 } };
 }
 
 /** An auth client whose confirmation resolves only when the test says so. */

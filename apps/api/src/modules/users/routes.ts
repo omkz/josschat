@@ -3,8 +3,10 @@
  * status) and `POST /api/attestation` (R4.3). The `/api` Origin guard in
  * `app.ts` runs before these handlers.
  */
+import { eq } from 'drizzle-orm';
 import type { Hono } from 'hono';
 import type { AppDatabase } from '../../infrastructure/database/client';
+import { user } from '../../infrastructure/database/schema';
 import type { SessionLookup } from '../auth/session';
 import {
   getAttestationStatus,
@@ -26,8 +28,10 @@ export function mountUsersRoutes(app: Hono, { db, getSession, clock = systemCloc
     c.header('Cache-Control', 'no-store');
     const session = await getSession(c.req.raw.headers);
     if (session === null) return c.json({ error: 'unauthorized' }, 401);
+    // The role is read from the database, not from the session (R8.2).
+    const row = db.select({ role: user.role }).from(user).where(eq(user.id, session.userId)).get();
     return c.json({
-      user: { id: session.userId, email: session.email },
+      user: { id: session.userId, email: session.email, role: row?.role ?? null },
       attestation: getAttestationStatus(db, session.userId),
     });
   });

@@ -20,8 +20,16 @@
  * Error messages are fixed strings. They never contain a password, and they
  * never echo the email, so callers can print them as they are.
  */
+import type { AppDatabase } from '../../infrastructure/database/client';
+import { account, user } from '../../infrastructure/database/schema';
 import type { Auth } from './auth';
 import { TESTER_ROLE } from './auth';
+
+/**
+ * Role stored for Administrators. Only `createAdmin` (Operator_Script) writes
+ * it. It must never be added to Better Auth's `adminRoles` or `roles`.
+ */
+export const ADMIN_ROLE = 'admin';
 
 /** R3.4: the Operator_Script rejects shorter passwords. */
 export const MIN_TESTER_PASSWORD_LENGTH = 12;
@@ -96,6 +104,13 @@ export interface SessionRevocation {
 
 export interface TesterAccounts {
   create(email: string, password: string): Promise<TesterSummary>;
+  /**
+   * Creates an Administrator (role "admin"). Bypasses `auth.api.createUser`,
+   * which rejects roles missing from the plugin's `roles` map. Hashes with
+   * Better Auth's hasher and writes user + credential account rows in one
+   * synchronous database transaction.
+   */
+  createAdmin(email: string, password: string): Promise<TesterSummary>;
   /** Bans the account, then deletes every Session of it (R3.5). */
   disable(email: string): Promise<SessionRevocation>;
   /** Clears the ban. Sessions deleted by `disable` stay deleted. */
@@ -120,7 +135,7 @@ function summarize(user: StoredUser): TesterSummary {
   };
 }
 
-export function createTesterAccounts(auth: Auth): TesterAccounts {
+export function createTesterAccounts(auth: Auth, db: AppDatabase): TesterAccounts {
   const context = () => auth.$context;
 
   async function findUser(rawEmail: string): Promise<StoredUser> {
@@ -154,6 +169,31 @@ export function createTesterAccounts(auth: Auth): TesterAccounts {
         throw new TesterAccountError('create-failed');
       }
       return summarize(created);
+    },
+
+    async createAdmin(rawEmail, password) {
+      const email = normalizeTesterEmail(rawEmail);
+      assertValidTesterPassword(password);
+      const ctx = await context();
+      if ((await ctx.internalAdapter.findUserByEmail(email)) !== null) throw new TesterAccountError('already-exists');
+      let userId: string;
+      try {
+        const passwordHash = await ctx.password.hash(password);
+        userId = ctx.generateId({ model: 'user' }) || '';
+        const accountId = ctx.generateId({ model: 'account' }) || '';
+        if (userId === '' || accountId === '') throw new Error('id generation failed');
+        const id = userId;
+        db.transaction((tx) => {
+          tx.insert(user).values({ id, email, name: TESTER_DISPLAY_NAME, role: ADMIN_ROLE }).run();
+          tx.insert(account)
+            .values({ id: accountId, providerId: 'credential', accountId: id, userId: id, password: passwordHash })
+            .run();
+        });
+      } catch {
+        // Fixed message; a unique-email race also lands here.
+        throw new TesterAccountError('create-failed');
+      }
+      return { userId, email, role: ADMIN_ROLE, banned: false };
     },
 
     async disable(rawEmail) {

@@ -24,10 +24,12 @@ export interface SignalingRouteDependencies {
   readonly upgradeWebSocket: SignalingUpgrade;
   readonly handler: SignalingConnectionHandler;
   readonly logger: Logger;
+  /** True when the account's stored role is exactly `user`. Read from the database on every upgrade (R3.1, R3.2). */
+  readonly isTester: (userId: string) => boolean;
 }
 
 export function mountSignalingRoutes(app: Hono, deps: SignalingRouteDependencies): void {
-  const { allowedOrigins, getSession, upgradeWebSocket, handler, logger } = deps;
+  const { allowedOrigins, getSession, upgradeWebSocket, handler, logger, isTester } = deps;
   // Exceptions thrown by handler callbacks are logged without their message,
   // which may carry message data.
   const options = { onError: () => logger.error('ws.handler-error') };
@@ -38,6 +40,8 @@ export function mountSignalingRoutes(app: Hono, deps: SignalingRouteDependencies
     }
     const session = await getSession(c.req.raw.headers);
     if (session === null) return c.json({ error: 'unauthorized' }, 401);
+    // Only Testers take part in signaling; no socket is registered otherwise.
+    if (!isTester(session.userId)) return c.json({ error: 'forbidden' }, 403);
 
     const headers = c.req.raw.headers;
     let conn: SignalingConnection | null = null;

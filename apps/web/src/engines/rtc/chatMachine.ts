@@ -59,7 +59,7 @@ export const CHAT_TEXT = Object.freeze({
   connectionLost: 'The chat ended because the connection was lost',
   partnerReconnecting: 'Your partner is reconnecting',
   attestationRequired: 'Confirm the adult attestation before you start',
-  notEligible: 'This account cannot join the tester queue',
+  notEligible: 'This account cannot join the user queue',
   rateLimited: 'Too many requests. Wait a moment and try again',
   serverError: 'Something went wrong on the server. Try again',
   reportSent: 'Report sent. You will not be matched with this person again',

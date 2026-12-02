@@ -22,7 +22,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const me: Me = { user: { id: 'u1', email: 'tester@example.com' }, attestation: { current: true, termsVersion: 1 } };
+const me: Me = { user: { id: 'u1', email: 'tester@example.com', role: 'user' }, attestation: { current: true, termsVersion: 1 } };
 
 function findButton(name: string): HTMLButtonElement | undefined {
   return [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name);

@@ -5,7 +5,12 @@ import type { Logger } from './infrastructure/logger';
 import { createClientIpResolver } from './middleware/clientIp';
 import { originGuard, resolveAllowedOrigins } from './middleware/origin';
 import type { Auth } from './modules/auth/auth';
+import { mountAdminRoutes } from './modules/admin/routes';
 import { mountAuthRoutes } from './modules/auth/routes';
+import type { FixedWindowLimiter } from './modules/auth/signInLimiter';
+import { createTesterAccounts } from './modules/auth/testerAccounts';
+import type { Matchmaker } from './modules/matchmaking/matchmaker';
+import type { ConnectionRegistry } from './modules/signaling/registry';
 import { mountModerationRoutes } from './modules/moderation/routes';
 import type { ModerationService } from './modules/moderation/service';
 import { createSessionLookup } from './modules/auth/session';
@@ -13,7 +18,7 @@ import { createSignInLimiter } from './modules/auth/signInLimiter';
 import type { SignalingConnectionHandler } from './modules/signaling/connection';
 import { mountSignalingRoutes, type SignalingUpgrade } from './modules/signaling/routes';
 import { mountUsersRoutes } from './modules/users/routes';
-import { isAccountEnabled } from './modules/users/service';
+import { isAccountEnabled, isTesterAccount } from './modules/users/service';
 
 /** Runtime WebSocket support for `/ws`. The route is mounted only with both `auth` and `signaling`. */
 export interface SignalingDependencies {
@@ -31,6 +36,14 @@ export interface AppDependencies {
   readonly signaling?: SignalingDependencies;
   /** Report/block service. `/api/report` and `/api/block` are mounted only with `auth`, `db` and this. */
   readonly moderation?: ModerationService;
+  /** Admin_API state. `/api/admin/*` is mounted only with `auth`, `db` and this. */
+  readonly admin?: AdminDependencies;
+}
+
+export interface AdminDependencies {
+  readonly registry: Pick<ConnectionRegistry, 'testerIds' | 'isOnline'>;
+  readonly matchmaker: Pick<Matchmaker, 'queuedTesters' | 'activeMatches'>;
+  readonly limiter: FixedWindowLimiter;
 }
 
 /**
@@ -41,7 +54,7 @@ export interface AppDependencies {
  * Modules mount their routes here as later tasks add them. There are no debug
  * or unauthenticated development routes (R16.3).
  */
-export function createApp({ config, logger, auth, db, signaling, moderation }: AppDependencies): Hono {
+export function createApp({ config, logger, auth, db, signaling, moderation, admin }: AppDependencies): Hono {
   const app = new Hono();
   const allowedOrigins = resolveAllowedOrigins(config);
 
@@ -55,6 +68,15 @@ export function createApp({ config, logger, auth, db, signaling, moderation }: A
     const getSession = createSessionLookup(auth);
     if (db !== undefined) {
       mountUsersRoutes(app, { db, getSession });
+      if (admin !== undefined) {
+        mountAdminRoutes(app, {
+          db,
+          getSession,
+          accounts: createTesterAccounts(auth, db),
+          logger,
+          ...admin,
+        });
+      }
       if (moderation !== undefined) {
         mountModerationRoutes(app, {
           service: moderation,
@@ -63,8 +85,15 @@ export function createApp({ config, logger, auth, db, signaling, moderation }: A
         });
       }
     }
-    if (signaling !== undefined) {
-      mountSignalingRoutes(app, { allowedOrigins, getSession, logger, ...signaling });
+    // Signaling needs the database for the role check, so it is mounted only with `db`.
+    if (signaling !== undefined && db !== undefined) {
+      mountSignalingRoutes(app, {
+        allowedOrigins,
+        getSession,
+        logger,
+        isTester: (userId) => isTesterAccount(db, userId),
+        ...signaling,
+      });
     }
   }
 

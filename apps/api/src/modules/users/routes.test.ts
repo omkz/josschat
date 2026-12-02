@@ -30,7 +30,7 @@ describe('users routes', () => {
     const before = await me(cookie);
     expect(before.status).toBe(200);
     expect(await before.json()).toEqual({
-      user: { id: userId, email: EMAIL },
+      user: { id: userId, email: EMAIL, role: 'user' },
       attestation: { current: false, termsVersion: ATTESTATION_TERMS_VERSION },
     });
 

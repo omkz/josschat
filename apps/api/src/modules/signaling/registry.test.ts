@@ -89,6 +89,35 @@ describe('connection registry', () => {
     expect(registry.isCurrent('t1', first.generation)).toBe(false);
   });
 
+  it('testerIds and isOnline follow register, replace and unregister', () => {
+    const registry = createConnectionRegistry();
+    expect(registry.testerIds()).toEqual([]);
+    expect(registry.isOnline('t1')).toBe(false);
+
+    const first = registry.register('t1', fakeConn().conn);
+    const other = registry.register('t2', fakeConn().conn);
+    expect([...registry.testerIds()].sort()).toEqual(['t1', 't2']);
+    expect(registry.isOnline('t1')).toBe(true);
+    expect(registry.isOnline('t3')).toBe(false);
+
+    // A replacing socket keeps the tester online exactly once.
+    const second = registry.register('t1', fakeConn().conn);
+    expect([...registry.testerIds()].sort()).toEqual(['t1', 't2']);
+
+    // A stale unregister changes nothing; the current one removes the tester.
+    registry.unregister('t1', first.generation);
+    expect(registry.isOnline('t1')).toBe(true);
+    registry.unregister('t1', second.generation);
+    expect(registry.isOnline('t1')).toBe(false);
+    expect(registry.testerIds()).toEqual(['t2']);
+
+    // The returned list is a snapshot, not live state.
+    const snapshot = registry.testerIds();
+    registry.unregister('t2', other.generation);
+    expect(snapshot).toEqual(['t2']);
+    expect(registry.size).toBe(0);
+  });
+
   it('keeps running release callbacks when one throws', () => {
     const errors: unknown[] = [];
     const registry = createConnectionRegistry({ onCallbackError: (error) => errors.push(error) });

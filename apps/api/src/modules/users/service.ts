@@ -10,6 +10,7 @@ import { ATTESTATION_TERMS_VERSION } from '@josschat/shared';
 import { eq } from 'drizzle-orm';
 import type { AppDatabase } from '../../infrastructure/database/client';
 import { attestation, user } from '../../infrastructure/database/schema';
+import { TESTER_ROLE } from '../auth/auth';
 
 /** Returns the current time. Injected so tests control expiry and timestamps. */
 export type Clock = () => Date;
@@ -79,6 +80,16 @@ export function isAccountEnabled(db: AppDatabase, userId: string, now: Date): bo
 }
 
 /**
+ * True when the account's stored role is exactly `user` (R3.1, R3.2). Null,
+ * unknown and `admin` roles, and missing accounts, are not Testers. The role is
+ * read from the database on every call, never from the session.
+ */
+export function isTesterAccount(db: AppDatabase, userId: string): boolean {
+  const row = db.select({ role: user.role }).from(user).where(eq(user.id, userId)).get();
+  return row?.role === TESTER_ROLE;
+}
+
+/**
  * Eligible_Tester check (R4.4, R4.5, R6.5): a valid, unexpired session, an
  * enabled account and a current Adult_Attestation. The account state is read
  * from the database, never from client state or a cached session.
@@ -92,6 +103,8 @@ export function getEligibility(
     return { eligible: false, reason: 'not-eligible' };
   }
   if (!isAccountEnabled(db, session.userId, now)) return { eligible: false, reason: 'not-eligible' };
+  // Defense in depth: only Testers may queue (R3.3).
+  if (!isTesterAccount(db, session.userId)) return { eligible: false, reason: 'not-eligible' };
   if (!getAttestationStatus(db, session.userId).current) {
     return { eligible: false, reason: 'attestation-required' };
   }

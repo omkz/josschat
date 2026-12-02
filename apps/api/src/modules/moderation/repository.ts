@@ -54,6 +54,13 @@ export const MAX_REPORT_LIST_LIMIT = 1000;
 
 /** Operator-only view of one Report: metadata, no media and no other account data (R12.3, R12.8). */
 export interface ReportListing {
+  readonly id: string;
+  readonly reporterId: string;
+  readonly reportedId: string;
+  readonly reportedRole: string | null;
+  /** Raw ban flag and expiry of the reported account; derive "enabled" with the `isAccountEnabled` rule. */
+  readonly reportedBanned: boolean | null;
+  readonly reportedBanExpires: Date | null;
   readonly createdAt: Date;
   readonly reporterEmail: string;
   readonly reportedEmail: string;
@@ -71,6 +78,12 @@ export function listReports(db: AppDatabase, limit: number = DEFAULT_REPORT_LIST
   }
   return db
     .select({
+      id: report.id,
+      reporterId: report.reporterId,
+      reportedId: report.reportedId,
+      reportedRole: reportedUser.role,
+      reportedBanned: reportedUser.banned,
+      reportedBanExpires: reportedUser.banExpires,
       createdAt: report.createdAt,
       reporterEmail: reporterUser.email,
       reportedEmail: reportedUser.email,

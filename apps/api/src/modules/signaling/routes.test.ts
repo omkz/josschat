@@ -70,7 +70,7 @@ describe('/ws upgrade guard', () => {
     });
     const logger = createLogger({ sink: () => undefined });
     const auth = createAuth({ db: handle.db, config, logger });
-    userId = (await createTesterAccounts(auth).create(EMAIL, PASSWORD)).userId;
+    userId = (await createTesterAccounts(auth, handle.db).create(EMAIL, PASSWORD)).userId;
     recorder = recordingHandler();
     const webSocket = createNodeWebSocket();
     const app = createApp({

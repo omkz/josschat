@@ -16,7 +16,7 @@ describe('auth views', () => {
   it('renders the tester Home_View with the own email only', () => {
     mounted = mount(Home, {
       target: document.body,
-      props: { mode: 'tester', me: { user: { id: 'u1', email: 'tester@example.com' }, attestation: { current: true, termsVersion: 1 } } },
+      props: { mode: 'tester', me: { user: { id: 'u1', email: 'tester@example.com', role: 'user' }, attestation: { current: true, termsVersion: 1 } } },
     });
     expect(document.querySelector('h1')?.textContent).toBe('Video chat');
     // The email lives in the Settings panel, which starts closed.

@@ -132,7 +132,7 @@ async function main(argv: readonly string[]): Promise<number> {
     // Better Auth warnings go to stderr as fixed `auth.library-log` events.
     const logger = createLogger({ sink: (_level, line) => process.stderr.write(`${line}\n`) });
     const auth = createAuth({ db: database.db, config, logger });
-    return await runOperatorCommand(argv, { testers: createTesterAccounts(auth), db: database.db }, io);
+    return await runOperatorCommand(argv, { testers: createTesterAccounts(auth, database.db), db: database.db }, io);
   } catch (error) {
     io.err(`Error: unexpected failure (${error instanceof Error ? error.name : 'unknown'}).`);
     return EXIT_FAILURE;

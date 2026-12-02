@@ -120,6 +120,8 @@ interface Harness {
   connect(headers: Record<string, string>): Promise<{ status: number } | { status: 'open'; client: Client; hello: Msg<'hello'> }>;
   /** Connects with the allowed Origin and the cookie, and expects success. */
   open(cookie: string): Promise<{ client: Client; hello: Msg<'hello'> }>;
+  /** Sets the stored role directly in the database, as the role is read from there on every check. */
+  setRole(userId: string, role: string | null): void;
   close(): Promise<void>;
 }
 
@@ -157,7 +159,7 @@ async function startServer(env: Record<string, string> = {}): Promise<Harness> {
   });
   runtime.start();
   const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`;
-  const testers = createTesterAccounts(auth);
+  const testers = createTesterAccounts(auth, handle.db);
   const sockets = new Set<WebSocket>();
 
   const connect: Harness['connect'] = (headers) => {
@@ -203,6 +205,9 @@ async function startServer(env: Record<string, string> = {}): Promise<Harness> {
       const result = await connect({ origin: ORIGIN, cookie });
       if (result.status !== 'open') throw new Error(`upgrade refused with ${result.status}`);
       return result;
+    },
+    setRole(userId, role) {
+      handle.sqlite.prepare('update user set role = ? where id = ?').run(role, userId);
     },
     async close() {
       runtime.stop();
@@ -252,6 +257,50 @@ describe('signaling over a real server', { timeout: 20_000 }, () => {
     expect((await h.connect({ cookie })).status).toBe(403);
     expect((await h.connect({ origin: ORIGIN })).status).toBe(401);
     expect(h.runtime.registry.size).toBe(0);
+  });
+
+  // R3.1-R3.4: the role is read from the database on every upgrade and every join.
+  const ROLES: readonly (readonly [label: string, role: string | null, allowed: boolean])[] = [
+    ['user', 'user', true],
+    ['admin', 'admin', false],
+    ['null', null, false],
+    ['unknown string', 'moderator', false],
+  ];
+
+  it.each(ROLES)('upgrade with role %s', async (_label, role, allowed) => {
+    const h = await startServer();
+    const alice = await h.tester('alice');
+    h.setRole(alice.id, role);
+    const result = await h.connect({ origin: ORIGIN, cookie: alice.cookie });
+    if (allowed) {
+      expect(result.status).toBe('open');
+      expect(h.runtime.registry.isOnline(alice.id)).toBe(true);
+      expect(h.runtime.registry.size).toBe(1);
+    } else {
+      expect(result.status).toBe(403);
+      expect(h.runtime.registry.size).toBe(0);
+      expect(h.runtime.registry.isOnline(alice.id)).toBe(false);
+    }
+    expect(h.runtime.matchmaker.stateOf(alice.id).kind).toBe('idle');
+  });
+
+  it.each(ROLES)('join with role %s', async (_label, role, allowed) => {
+    const h = await startServer();
+    const alice = await h.tester('alice');
+    const { client } = await h.open(alice.cookie);
+    // The role changes after the socket is open, so the check at join must read the database.
+    h.setRole(alice.id, role);
+    client.send({ type: 'join', privacyMode: false });
+    if (allowed) {
+      await client.next('searching');
+      expect(h.runtime.matchmaker.stateOf(alice.id).kind).toBe('searching');
+      expect(h.runtime.matchmaker.queuedTesters()).toHaveLength(1);
+    } else {
+      expect((await client.next('error')).code).toBe('not-eligible');
+      expect(client.all('searching')).toHaveLength(0);
+      expect(h.runtime.matchmaker.stateOf(alice.id).kind).toBe('idle');
+      expect(h.runtime.matchmaker.queuedTesters()).toHaveLength(0);
+    }
   });
 
   it('refuses join without a current attestation with attestation-required', async () => {

@@ -8,15 +8,15 @@ Testing approach: only three lightweight property-based tests exist (statistics 
 
 ## Tasks
 
-- [ ] 1. API role and account foundations
-  - [ ] 1.1 Add `create-admin` (Better Auth hashing, atomic transaction)
+- [x] 1. API role and account foundations
+  - [x] 1.1 Add `create-admin` (Better Auth hashing, atomic transaction)
     - In `apps/api/src/modules/auth/testerAccounts.ts`, add `ADMIN_ROLE` and `createAdmin(email, password)`. Reuse the existing normalization and validation. Hash with `(await auth.$context).password.hash`. Write the `user` and credential `account` rows in one synchronous Drizzle `db.transaction`. Do not call `auth.api.createUser`.
     - Change `createTesterAccounts(auth)` to `createTesterAccounts(auth, db)` and update its callers.
     - In `apps/api/src/modules/auth/operatorCli.ts`, add the `create-admin <email>` command. It reads the password like `create` and prints no password.
     - Leave `auth.ts` unchanged: `adminRoles` must not contain `admin`.
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.8, 1.9, 1.10, 1.11_
 
-  - [ ] 1.2 Write integration and table-driven tests for `create-admin`
+  - [x] 1.2 Write integration and table-driven tests for `create-admin`
     - Integration, one real Better Auth hash: an Administrator created by `create-admin` signs in through `POST /api/auth/sign-in/email`, and `GET /api/me` reports role `admin`.
     - Integration, rollback: a simulated failure of the second insert leaves no `user` row and no `account` row, and the error is `create-failed`.
     - Table-driven: the same email and password cases give the same accepted or rejected result and error code for `create` and `create-admin`. `create` still creates role `user`.
@@ -24,43 +24,43 @@ Testing approach: only three lightweight property-based tests exist (statistics 
     - Integration: `disable`, `enable` and `revoke-sessions` still work on an `admin` account.
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.8, 1.9, 1.11, 10.5_
 
-  - [ ] 1.3 Return `role` from `GET /api/me`
+  - [x] 1.3 Return `role` from `GET /api/me`
     - In `apps/api/src/modules/users/routes.ts`, add `role` to the `user` object, read from the database.
     - _Requirements: 8.2_
 
-  - [ ] 1.4 Write integration tests for `/api/me` role and the unchanged `/api/auth/admin/*` 404
+  - [x] 1.4 Write integration tests for `/api/me` role and the unchanged `/api/auth/admin/*` 404
     - Assert `/api/me` returns the role for `user` and `admin` accounts.
     - Table-driven: every spelling of `/api/auth/admin/*` (case, encoding, trailing slash, every method) returns 404 for no session, a Tester session and an Administrator session.
     - _Requirements: 1.7, 8.2, 10.5_
 
-- [ ] 2. Restrict signaling and matchmaking to Testers
-  - [ ] 2.1 Enforce role `user` at `/ws` upgrade and `join`, and add registry accessors
+- [x] 2. Restrict signaling and matchmaking to Testers
+  - [x] 2.1 Enforce role `user` at `/ws` upgrade and `join`, and add registry accessors
     - Read the role from the database on every `/ws` upgrade and every `join`. Refuse the upgrade with 403 when the role is not exactly `user`. Answer `join` with `not-eligible` and do not enqueue. Also read the role in the matchmaking eligibility check as defense in depth.
     - Add read-only `testerIds()` and `isOnline(testerId)` to `ConnectionRegistry` with no new state.
     - Leave matchmaking, WebRTC and AR behavior unchanged for role `user`.
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 10.3_
 
-  - [ ] 2.2 Write table-driven tests for the role restriction
+  - [x] 2.2 Write table-driven tests for the role restriction
     - Table-driven over roles `user`, `admin`, null and an unknown string, at the upgrade and at `join`. Assert that no socket and no queue entry exist after a refusal, and that role `user` behaves as before.
     - Add a registry test for `testerIds` and `isOnline`.
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 10.3, 10.5_
 
-- [ ] 3. Checkpoint - Targeted API tests for tasks 1 and 2
+- [x] 3. Checkpoint - Targeted API tests for tasks 1 and 2
   - Run only the targeted tests for the changed API files. Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 4. Admin_API
-  - [ ] 4.1 Implement the Admin_Guard
+- [x] 4. Admin_API
+  - [x] 4.1 Implement the Admin_Guard
     - Create `apps/api/src/modules/admin/adminGuard.ts`. Read the role and the disabled state fresh from the database on every request, reusing `isAccountEnabled`.
     - Answer 401 `unauthorized` without a session. Answer 403 `forbidden` for a non-`admin` role or a disabled account. Set `adminId`. Send `Cache-Control: no-store` on every response, including the rejections.
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7_
 
-  - [ ] 4.2 Extend `listReports` additively and implement the read queries and the log field
+  - [x] 4.2 Extend `listReports` additively and implement the read queries and the log field
     - In `apps/api/src/modules/moderation/repository.ts`, extend `listReports` and `ReportListing` additively with `id`, `reporterId`, `reportedId`, `reportedRole`, `reportedBanned` and `reportedBanExpires`, from the same joins, ordering and limit bounds. Do not add a second report query. The Operator_Script `list-reports` output stays unchanged, and the existing CLI and repository tests must pass unchanged.
     - Create `apps/api/src/modules/admin/queries.ts` with `computeStats`, `listTesters` and `listReportRows`. `listReportRows` maps the extended `listReports` result and derives `status` with the `isAccountEnabled` rule. Escape `%`, `_` and `\` in `q`. Include only Testers. Return only the specified fields.
     - Add an optional allowlisted `targetId` field to `LogFields` in `infrastructure/logger.ts`, with the same kind as `testerId`.
     - _Requirements: 3.5, 4.1, 4.2, 4.3, 5.1, 5.2, 5.3, 5.5, 5.6, 7.1, 7.3, 9.3, 9.5, 10.1_
 
-  - [ ] 4.3 Implement and mount the Admin_API routes
+  - [x] 4.3 Implement and mount the Admin_API routes
     - Create `apps/api/src/modules/admin/routes.ts`:
       - `GET /api/admin/stats`, `GET /api/admin/users` and `GET /api/admin/reports`, with Zod validation of `q` (at most 100 characters), `limit` (users 1–200, reports 1–1000, default 50) and the create body (at most 1 024 bytes).
       - `POST /api/admin/users`, plus `POST /api/admin/users/:userId/{disable,enable,revoke-sessions}`.
@@ -70,7 +70,7 @@ Testing approach: only three lightweight property-based tests exist (statistics 
     - Add the fallback 404 after the guard. Mount the module in `app.ts` after the `/api` origin guard, and compose the limiter in `runtime.ts`.
     - _Requirements: 1.6, 2.1, 2.8, 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 6.10, 6.11, 6.12, 6.13, 7.2, 9.1, 9.2, 9.3, 9.4, 9.5, 10.1, 10.2_
 
-  - [ ] 4.4 Write guard and route tests (table-driven and integration)
+  - [x] 4.4 Write guard and route tests (table-driven and integration)
     - Table-driven guard test: session none, Tester, enabled admin, disabled admin, revoked session of a disabled admin gives 401, 403, allow, 403, 401, with `Cache-Control: no-store` and no handler run on rejection.
     - Integration, for every Admin_API route: 401 (no session), 403 (non-admin), 403 (disabled admin) and one success case.
     - Integration, `POST /api/admin/users`: 201 with role `user`, an extra `role` field in the body still gives `user`, invalid email or password gives the fixed error code, oversize body gives 400, duplicate gives 409.
@@ -80,7 +80,7 @@ Testing approach: only three lightweight property-based tests exist (statistics 
     - Integration with a fake `Logger` sink: one successful mutation per action logs the action code and the two ids, and no email, password, report reason or body.
     - _Requirements: 1.6, 2.2, 2.3, 2.4, 2.7, 2.8, 6.1, 6.2, 6.3, 6.4, 6.5, 6.9, 6.10, 6.12, 9.1, 9.2, 9.3, 10.4, 10.5_
 
-  - [ ] 4.5 Write query tests, including the lightweight property tests
+  - [x] 4.5 Write query tests, including the lightweight property tests
     - **Property 1: Dashboard statistics equal their defined derivation**
     - **Validates: Requirements 3.5, 4.1, 4.2, 4.3**
     - **Property 2: User search returns exactly the matching Testers**
@@ -90,11 +90,11 @@ Testing approach: only three lightweight property-based tests exist (statistics 
     - Confirm the existing `list-reports` CLI and repository tests pass unchanged after the `listReports` extension.
     - _Requirements: 3.5, 4.1, 4.2, 4.3, 5.1, 5.2, 5.3, 5.6, 7.1, 7.2, 10.1, 10.5_
 
-- [ ] 5. Checkpoint - Targeted API tests for the Admin_API
+- [x] 5. Checkpoint - Targeted API tests for the Admin_API
   - Run only the targeted tests for `modules/admin`, `modules/moderation`, `logger`, `app` and `runtime`. Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 6. Web_App `/admin` view
-  - [ ] 6.1 Add the admin view, routing and client
+- [x] 6. Web_App `/admin` view
+  - [x] 6.1 Add the admin view, routing and client
     - Add `'admin'` to `view.ts` at `/admin`. Extend `entry.ts` to follow the decision table:
       - Administrator at `/` or `/login`: replace the address with `/admin`.
       - No session at `/admin`: Login.
@@ -103,12 +103,12 @@ Testing approach: only three lightweight property-based tests exist (statistics 
     - Create `features/admin/adminClient.ts` with result kinds `ok`, `unauthorized`, `forbidden`, `forbidden-target`, network error and unexpected response. Every call accepts an `AbortSignal`.
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.13_
 
-  - [ ] 6.2 Implement statistics polling and the Statistics_Panel
+  - [x] 6.2 Implement statistics polling and the Statistics_Panel
     - Create `statsPolling.ts` as a DOM-free module: fetch immediately, then every 10 s. Each request gets its own `AbortController`. Start no new request while one is in flight (interval tick, visibility resume and manual refresh included). On a hidden tab, clear the timer and abort the in-flight request. On a visible tab, fetch immediately and restart the interval. `stop()` clears the timer and aborts in-flight work. An aborted request calls neither `onUpdate` nor `onError`, and a late response of an aborted request is ignored. Expose a non-overlapping manual refresh for `refreshAll`.
     - Create `StatisticsPanel.svelte` with the six values, the last-refresh time, a stale marker and error message on failure (last values kept, retry at the next interval), and the note that live values reset when the API_Server restarts. Call `stop()` on destroy.
     - _Requirements: 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.10_
 
-  - [ ] 6.3 Implement `ConfirmDialog` and the Users_Panel
+  - [x] 6.3 Implement `ConfirmDialog` and the Users_Panel
     - Create `ConfirmDialog.svelte`: a focus trap, Escape to close, focus returned to the trigger, and no request on cancel.
     - Create `UsersPanel.svelte`:
       - search field and list, with loading, empty and error states
@@ -119,12 +119,12 @@ Testing approach: only three lightweight property-based tests exist (statistics 
       - after a successful create, enable, disable or revoke-sessions, call the `refreshAll` callback supplied by `AdminDashboard`. A failed action calls no refresh.
     - _Requirements: 5.7, 5.8, 6.14, 6.15, 6.16, 6.17, 8.10, 8.13_
 
-  - [ ] 6.4 Implement the Reports_Panel and `AdminDashboard`
+  - [x] 6.4 Implement the Reports_Panel and `AdminDashboard`
     - Create `ReportsPanel.svelte`: reporter, reported user, reason, match id and timestamp for each report. Provide a "Disable reported tester" action behind the dialog, only for Tester targets that are not yet disabled. Show the status. Include loading, empty and error states, and no other report workflow. After a confirmed and successful disable, call `refreshAll`.
     - Create `AdminDashboard.svelte`: `BrandHeader`, the three panels, sign-out through `signOut`, and the stop-and-show behavior on `unauthorized` or `forbidden`. It owns one `refreshAll()` that reloads the Users list (with the current `q`), the Reports list and the statistics (through the non-overlapping manual refresh). Use no camera, microphone, tracking or socket. Make it mobile-usable, with reduced-motion support, semantic markup and labeled controls. Write nothing sensitive to the console. Mount it at `/admin` in `App.svelte`.
     - _Requirements: 6.17, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 8.7, 8.8, 8.9, 8.10, 8.11, 8.12, 8.13_
 
-  - [ ] 6.5 Write Web_App tests, including the polling property test
+  - [x] 6.5 Write Web_App tests, including the polling property test
     - **Property 3: Statistics polling never overlaps and never applies aborted results**
     - **Validates: Requirements 4.4, 4.5, 4.6, 4.7, 4.10**
     - Property 3 uses fast-check with fake timers and a fake fetcher over generated event sequences (tick, hide, show, manual refresh, response, failure, stop). Tag it `Feature: m4-2-admin-dashboard, Property 3`.
@@ -134,12 +134,12 @@ Testing approach: only three lightweight property-based tests exist (statistics 
     - `refreshAll` tests: after each successful create, enable, disable, revoke-sessions and disable-from-report, the Users, Reports and statistics requests are repeated once. A failed action repeats none.
     - _Requirements: 4.4, 4.5, 4.6, 4.7, 4.10, 6.14, 6.17, 7.7, 8.4, 8.6, 8.11, 8.13, 10.6_
 
-- [ ] 7. Documentation and manual verification
+- [x] 7. Documentation and manual verification
   - Create `docs/m4-2-manual-verification.md`, following `docs/m4-1-manual-verification.md`. It covers one Administrator and two Testers on two browsers: sign-in and redirect, live statistics, search, disable and enable, and disabling from a report. It also covers a disabled Tester's socket closing and `/api/auth/admin/*` returning 404 for the Administrator. Results are recorded as manual and separate from automated results, with no invented outcomes.
   - Document the `create-admin` command in `README.md` next to the existing Operator_Script commands.
   - _Requirements: 1.2, 10.8_
 
-- [ ] 8. Final checkpoint - Full verification suite
+- [x] 8. Final checkpoint - Full verification suite
   - Run these sequentially, one after another and never in parallel, because they share the temporary database and ports: `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:e2e`. The repo has no lint script, so no lint step runs.
   - Fix any failure at its cause. Report each result honestly. If `test:e2e` cannot run (for example a missing browser), record it as not run with the reason. Ensure all tests pass, ask the user if questions arise.
   - _Requirements: 10.7_

@@ -107,7 +107,7 @@ export function remotePlaceholder(kind: ChatStateKind): string {
     case 'idle':
     case 'ended':
     case 'error':
-      return 'Press Start to meet a random tester.';
+      return 'Press Start to meet a random user.';
   }
 }
 

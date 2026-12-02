@@ -21,6 +21,8 @@ export const AUTH_PATHS = Object.freeze({
 export interface AuthUser {
   readonly id: string;
   readonly email: string;
+  /** `admin` for an Administrator, `user` for a Tester; null when unset. */
+  readonly role: string | null;
 }
 
 /** Whether the Tester has confirmed the current terms version (R4.3). */
@@ -108,11 +110,12 @@ export function parseAttestationStatus(value: unknown): AttestationStatus | null
 
 export function parseMe(value: unknown): Me | null {
   if (!isObject(value) || !isObject(value['user'])) return null;
-  const { id, email } = value['user'];
+  const { id, email, role } = value['user'];
   if (!isNonEmptyString(id) || !isNonEmptyString(email)) return null;
+  if (role !== undefined && role !== null && typeof role !== 'string') return null;
   const attestation = parseAttestationStatus(value['attestation']);
   if (attestation === null) return null;
-  return { user: { id, email }, attestation };
+  return { user: { id, email, role: role ?? null }, attestation };
 }
 
 /** Reads a JSON body; null when the body is missing or not JSON. */

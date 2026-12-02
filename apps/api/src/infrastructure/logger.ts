@@ -15,6 +15,8 @@ export type LogLevel = 'info' | 'warn' | 'error';
 export interface LogFields {
   /** Internal account id of a Tester (never an email). */
   readonly testerId?: string;
+  /** Internal account id of an action's target (admin actions; never an email). */
+  readonly targetId?: string;
   readonly matchId?: string;
   /** Per-tester Signaling_Socket generation. */
   readonly socketGeneration?: number;
@@ -52,6 +54,7 @@ type FieldKind = 'id' | 'count' | 'duration' | 'status' | 'code';
 
 const FIELD_KINDS: Readonly<Record<keyof LogFields, FieldKind>> = {
   testerId: 'id',
+  targetId: 'id',
   matchId: 'id',
   socketGeneration: 'count',
   negotiationGeneration: 'count',

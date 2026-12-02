@@ -85,7 +85,7 @@ describe('tester accounts (temporary database)', () => {
       JOSSCHAT_STUN_URLS: 'stun:stun.example.com:3478',
     });
     auth = createAuth({ db: handle.db, config, logger: createLogger({ sink: () => undefined }) });
-    testers = createTesterAccounts(auth);
+    testers = createTesterAccounts(auth, handle.db);
   });
 
   afterEach(() => {
@@ -110,6 +110,62 @@ describe('tester accounts (temporary database)', () => {
     };
     expect(stored.password).not.toContain(PASSWORD);
     await expect(signIn()).resolves.toMatchObject({ user: { id: tester.userId } });
+  });
+
+  it('createAdmin stores role "admin" with a Better Auth hash and the admin can sign in', async () => {
+    const admin = await testers.createAdmin(' Tester@Example.com ', PASSWORD);
+    expect(admin).toMatchObject({ email: EMAIL, role: 'admin', banned: false });
+    expect(handle.sqlite.prepare('select role from user where id = ?').get(admin.userId)).toEqual({ role: 'admin' });
+    expect(count('select count(*) as n from account where user_id = ?', admin.userId)).toBe(1);
+    await expect(signIn()).resolves.toMatchObject({ user: { id: admin.userId } });
+    await expectCode(testers.createAdmin(EMAIL, `${PASSWORD}-2`), 'already-exists');
+    await expectCode(testers.createAdmin('x@example.com', 'a'.repeat(11)), 'password-too-short');
+    expect(count('select count(*) as n from user')).toBe(1);
+  });
+  it('createAdmin leaves no user row when the account insert fails', async () => {
+    handle.sqlite.exec('create trigger fail_account before insert on account begin select raise(abort, \'boom\'); end');
+    await expectCode(testers.createAdmin(EMAIL, PASSWORD), 'create-failed');
+    expect(count('select count(*) as n from user')).toBe(0);
+    expect(count('select count(*) as n from account')).toBe(0);
+  });
+
+  it.each([
+    ['malformed email', 'not-an-email', PASSWORD, 'invalid-email'],
+    ['empty email', '', PASSWORD, 'invalid-email'],
+    ['11-character password', EMAIL, 'a'.repeat(11), 'password-too-short'],
+    ['129-character password', EMAIL, 'a'.repeat(129), 'password-too-long'],
+    ['control character', EMAIL, `${'a'.repeat(12)}\n`, 'password-invalid-characters'],
+    ['valid input', EMAIL, PASSWORD, null],
+    ['12 emoji', EMAIL, '🔥'.repeat(12), null],
+  ] as const)('create and createAdmin agree on %s', async (_name, email, password, code) => {
+    const settle = (p: Promise<{ role: string }>) =>
+      p.then(
+        (summary) => ({ code: null, role: summary.role }),
+        (error: TesterAccountError) => ({ code: error.code, role: null }),
+      );
+    const viaCreate = await settle(testers.create(email, password));
+    if (code === null) {
+      // Same email again would be a duplicate, so remove the first account.
+      handle.sqlite.exec('delete from account; delete from user;');
+    }
+    const viaAdmin = await settle(testers.createAdmin(email, password));
+    expect(viaCreate.code).toBe(code);
+    expect(viaAdmin.code).toBe(code);
+    if (code === null) {
+      expect(viaCreate.role).toBe(TESTER_ROLE);
+      expect(viaAdmin.role).toBe('admin');
+    }
+  });
+
+  it('disable, enable and revoke-sessions work on an admin account', async () => {
+    const { userId } = await testers.createAdmin(EMAIL, PASSWORD);
+    await signIn();
+    await expect(testers.revokeSessions(EMAIL)).resolves.toEqual({ userId, revokedSessions: 1 });
+    await signIn();
+    await expect(testers.disable(EMAIL)).resolves.toEqual({ userId, revokedSessions: 1 });
+    await expect(signIn()).rejects.toMatchObject({ statusCode: 403 });
+    await expect(testers.enable(EMAIL)).resolves.toMatchObject({ userId, banned: false, role: 'admin' });
+    await expect(signIn()).resolves.toMatchObject({ user: { id: userId } });
   });
 
   it('rejects a short password and creates no account', async () => {
@@ -199,6 +255,29 @@ describe('tester accounts (temporary database)', () => {
       expect(await run(['create', EMAIL], rec.io)).toBe(EXIT_FAILURE);
       expect(rec.err).toEqual(['Error: The password must be at least 12 characters.']);
       expect(rec.all()).not.toContain(short);
+    });
+
+    it('create-admin creates an admin and prints no password', async () => {
+      const rec = recordingIo(PASSWORD);
+      expect(await run(['create-admin', EMAIL], rec.io)).toBe(EXIT_OK);
+      expect(rec.out.join('\n')).toContain('with role "admin"');
+      expect(rec.all()).not.toContain(PASSWORD);
+    });
+    it('create-admin on an existing email exits 1, leaves the account unchanged and prints no password', async () => {
+      await testers.createAdmin(EMAIL, PASSWORD);
+      const snapshot = () => ({
+        users: handle.sqlite.prepare('select * from user').all(),
+        accounts: handle.sqlite.prepare('select * from account').all(),
+      });
+      const before = snapshot();
+      const newPassword = 'another-long-password';
+      const rec = recordingIo(newPassword);
+      expect(await run(['create-admin', EMAIL], rec.io)).toBe(EXIT_FAILURE);
+      expect(rec.out).toEqual([]);
+      expect(rec.err).toEqual(['Error: An account with this email already exists.']);
+      expect(rec.all()).not.toContain(newPassword);
+      expect(rec.all()).not.toContain(PASSWORD);
+      expect(snapshot()).toEqual(before);
     });
 
     it('exits 130 when the prompt is cancelled', async () => {

@@ -105,6 +105,15 @@ const COMMANDS: Readonly<Record<string, Command>> = {
       io.out(`Created tester ${tester.userId} (${tester.email}) with role "${tester.role}".`);
     },
   },
+  'create-admin': {
+    args: ['email'],
+    summary: 'Create an Administrator account (role "admin"). The password is read from a hidden prompt or stdin.',
+    async run([email = ''], { testers }, io) {
+      const password = await io.readPassword();
+      const admin = await testers.createAdmin(email, password);
+      io.out(`Created administrator ${admin.userId} (${admin.email}) with role "${admin.role}".`);
+    },
+  },
   disable: {
     args: ['email'],
     summary: 'Disable (ban) a Tester account and revoke all of its sessions.',

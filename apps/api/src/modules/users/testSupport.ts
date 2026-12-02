@@ -45,7 +45,7 @@ export function createUsersTestContext(): UsersTestContext {
   return {
     handle,
     auth,
-    testers: createTesterAccounts(auth),
+    testers: createTesterAccounts(auth, handle.db),
     app,
     async signIn(email) {
       const response = await app.request('/api/auth/sign-in/email', {

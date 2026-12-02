@@ -74,6 +74,10 @@ export interface ConnectionRegistry {
   unregister(testerId: string, generation: number): boolean;
   /** Number of Testers with a current socket. */
   readonly size: number;
+  /** Ids of Testers with a current socket. Read-only snapshot; no new state. */
+  testerIds(): readonly string[];
+  /** True when the Tester has a current socket. */
+  isOnline(testerId: string): boolean;
 }
 
 interface LeaseRecord extends ConnectionLease {
@@ -155,5 +159,9 @@ export function createConnectionRegistry(options: ConnectionRegistryOptions = {}
     get size() {
       return entries.size;
     },
+
+    testerIds: () => [...entries.keys()],
+
+    isOnline: (testerId) => entries.has(testerId),
   };
 }

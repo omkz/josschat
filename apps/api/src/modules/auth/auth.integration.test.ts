@@ -67,7 +67,7 @@ function createHarness(dir: string, mode: Mode = 'test'): Harness {
   };
   return {
     handle,
-    testers: createTesterAccounts(auth),
+    testers: createTesterAccounts(auth, handle.db),
     origin,
     request,
     signIn: (body, ip) =>
@@ -109,6 +109,15 @@ describe('auth integration (temporary database)', { timeout: 20_000 }, () => {
   });
 
   const count = (sql: string) => (h.handle.sqlite.prepare(sql).get() as { n: number }).n;
+
+  it('signs in an admin created by createAdmin over HTTP and /api/me reports role admin', async () => {
+    const { userId } = await h.testers.createAdmin(EMAIL, PASSWORD);
+    const response = await h.signIn({ email: EMAIL, password: PASSWORD });
+    expect(response.status).toBe(200);
+    const me = await h.request('/api/me', { headers: { cookie: sessionCookie(response) } });
+    expect(me.status).toBe(200);
+    expect(await me.json()).toMatchObject({ user: { id: userId, email: EMAIL, role: 'admin' } });
+  });
 
   it('signs a tester in with an HTTP-only, SameSite=Lax, Secure session cookie (R3.2, R3.9)', async () => {
     const { userId } = await h.testers.create(EMAIL, PASSWORD);

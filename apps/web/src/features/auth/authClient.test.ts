@@ -31,7 +31,7 @@ const failingFetch: FetchFn = async () => {
   throw new TypeError('Failed to fetch');
 };
 
-const ME = { user: { id: 'u1', email: 'tester@example.com' }, attestation: { current: false, termsVersion: 1 } };
+const ME = { user: { id: 'u1', email: 'tester@example.com', role: 'user' }, attestation: { current: false, termsVersion: 1 } };
 
 describe('signIn', () => {
   it('posts the credentials as JSON to the same-origin sign-in path', async () => {

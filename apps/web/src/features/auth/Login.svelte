@@ -56,7 +56,7 @@
   <BrandHeader />
   <main class="login">
     <h1>Sign in</h1>
-    <p class="intro">JossChat random chat is open to invited testers only. Use the credentials you received.</p>
+    <p class="intro">JossChat random chat is open to invited users only. Use the credentials you received.</p>
 
     <form class="form" onsubmit={submit} novalidate>
       <div class="field">

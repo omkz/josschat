@@ -69,7 +69,7 @@ describe('operator moderation commands (temporary database)', () => {
       JOSSCHAT_STUN_URLS: 'stun:stun.example.com:3478',
     });
     const auth = createAuth({ db: handle.db, config, logger: createLogger({ sink: () => undefined }) });
-    const testers = createTesterAccounts(auth);
+    const testers = createTesterAccounts(auth, handle.db);
     services = { testers, db: handle.db };
     ids = {
       alice: (await testers.create(ALICE, PASSWORD)).userId,
@@ -93,7 +93,8 @@ describe('operator moderation commands (temporary database)', () => {
       // A block stores no Report.
       storeModeration(handle.db, { actorId: ids.alice, targetId: ids.carol, matchId: 'm-3', now: new Date(3_000) });
 
-      expect(listReports(handle.db)).toEqual([
+      // toMatchObject: listReports additionally returns ids and the reported account's role/ban state (M4.2).
+      expect(listReports(handle.db)).toMatchObject([
         { createdAt: new Date(2_000), reporterEmail: CAROL, reportedEmail: BOB, matchId: 'm-2', reason: 'hate' },
         { createdAt: new Date(1_000), reporterEmail: ALICE, reportedEmail: BOB, matchId: 'm-1', reason: 'spam-or-scam' },
       ]);

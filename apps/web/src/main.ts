@@ -2,6 +2,8 @@ import './shared/styles/base.css';
 import { mount } from 'svelte';
 import { resolveAuthEntry } from './entry';
 import { createAuthClient } from './features/auth/authClient';
+import AdminDashboard from './features/admin/AdminDashboard.svelte';
+import NotAuthorized from './features/admin/NotAuthorized.svelte';
 import Login from './features/auth/Login.svelte';
 import Home from './features/chat/Home.svelte';
 import Playground from './features/playground/Playground.svelte';
@@ -22,7 +24,20 @@ if (isAuthView(view)) {
   void resolveAuthEntry(view, auth).then((entry) => {
     switch (entry.view) {
       case 'login':
-        mount(Login, { target, props: { auth } });
+        mount(Login, {
+          target,
+          props:
+            view === 'admin' ? { auth, onSignedIn: () => window.location.assign(VIEW_PATHS.admin) } : { auth },
+        });
+        break;
+      case 'admin':
+        if (entry.replacePath !== undefined) {
+          window.history.replaceState(null, '', entry.replacePath);
+        }
+        mount(AdminDashboard, { target, props: { me: entry.me, auth } });
+        break;
+      case 'not-authorized':
+        mount(NotAuthorized, { target });
         break;
       case 'home':
         if (entry.replacePath !== undefined) {

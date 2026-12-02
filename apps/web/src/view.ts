@@ -1,12 +1,13 @@
 /** Top-level views selectable by pathname (R13.7, M2.5 R1). */
-export type ViewName = 'home' | 'playground' | 'login';
+export type ViewName = 'home' | 'playground' | 'login' | 'admin';
 /** Views that need the session state before they can be shown. */
-export type AuthViewName = Extract<ViewName, 'home' | 'login'>;
+export type AuthViewName = Extract<ViewName, 'home' | 'login' | 'admin'>;
 /** Canonical pathname for each view. */
 export const VIEW_PATHS: Readonly<Record<ViewName, string>> = {
   home: '/',
   playground: '/playground',
   login: '/login',
+  admin: '/admin',
 };
 /** Former lobby path; it now opens the Home_View and is replaced by `/` (M2.5 R1.4). */
 export const LEGACY_CHAT_PATH = '/chat';
@@ -29,5 +30,5 @@ export function resolveView(pathname: string): ViewName {
 }
 
 export function isAuthView(view: ViewName): view is AuthViewName {
-  return view === 'home' || view === 'login';
+  return view === 'home' || view === 'login' || view === 'admin';
 }

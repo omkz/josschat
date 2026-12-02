@@ -15,7 +15,9 @@ import type { AppDatabase } from './infrastructure/database/client';
 import type { IceCredentialProvider } from './infrastructure/ice/iceCredentialProvider';
 import type { Logger } from './infrastructure/logger';
 import type { Auth } from './modules/auth/auth';
+import { ADMIN_LIMITER_MAX_KEYS, ADMIN_MUTATION_RATE_LIMIT } from './modules/admin/routes';
 import { createSessionLookup } from './modules/auth/session';
+import { createFixedWindowLimiter } from './modules/auth/signInLimiter';
 import { Matchmaker } from './modules/matchmaking/matchmaker';
 import { isPairBlocked } from './modules/moderation/repository';
 import { createModerationService, type ModerationService } from './modules/moderation/service';
@@ -97,6 +99,15 @@ export function createServerRuntime(options: ServerRuntimeOptions): ServerRuntim
     auth,
     db,
     moderation,
+    admin: {
+      registry,
+      matchmaker,
+      limiter: createFixedWindowLimiter({
+        ...ADMIN_MUTATION_RATE_LIMIT,
+        maxKeys: ADMIN_LIMITER_MAX_KEYS,
+        now: () => Date.now(),
+      }),
+    },
     signaling: {
       upgradeWebSocket,
       handler: createSignalingConnectionHandler({

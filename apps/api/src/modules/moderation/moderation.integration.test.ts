@@ -142,7 +142,7 @@ async function startServer(): Promise<Harness> {
   });
   runtime.start();
   const port = (server.address() as AddressInfo).port;
-  const testers = createTesterAccounts(auth);
+  const testers = createTesterAccounts(auth, handle.db);
   const sockets = new Set<WebSocket>();
 
   const harness: Harness = {
