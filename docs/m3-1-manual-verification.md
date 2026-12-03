@@ -129,6 +129,18 @@ travels between the panel centres in about 1.2 s and then disappears.
    Home_Effect (None, Ghost or Spell) stays unchanged, and the partner's
    video does not show the orb (it is not part of the transmitted canvas).
 5. Repeat with the Home_Effect set to None, Ghost and Spell.
+6. Visual quality (flight look, not yet verified in a browser): the flame
+   should match the Spell Fireball flame: a white-hot core inside a hot,
+   amber and deep-red body that is taller above the head than below it, two
+   wisps rising and fading (about 0.6 s and 0.9 s cycles, from the Spell
+   shader's noise scroll speeds), a flicker and a slight sway. The flame
+   stays upright on screen and is not rotated to the travel direction. The
+   head size is unchanged. Also expect about ten small embers shed along the
+   path that rise and fade, and a fire trail that lengthens behind the head
+   and fades out. This is a CSS reproduction of the shader look, not the
+   shader itself. With reduced motion on, only the static target glow appears
+   (no orb, trail or embers). Check for dropped frames on a mid-range Android
+   device. Not verified in a browser by the task that matched the Spell flame.
 
 ### M03 Throw B → A
 

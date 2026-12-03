@@ -155,7 +155,7 @@ function clampOctaves(value: number): number {
 }
 
 /** Small deterministic PRNG (mulberry32) so ember motion needs no allocation and tests are repeatable. */
-function nextRandom(seed: { s: number }): number {
+export function nextRandom(seed: { s: number }): number {
   seed.s = (seed.s + 0x6d2b79f5) | 0;
   let t = seed.s;
   t = Math.imul(t ^ (t >>> 15), t | 1);
