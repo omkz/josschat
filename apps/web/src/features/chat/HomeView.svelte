@@ -44,6 +44,7 @@
     describeMicError,
     describeOutgoingVideo,
     describeThrowHint,
+    isThrowAvailable,
     formatElapsed,
     GESTURE_TRACKING_LABEL,
     GESTURE_TRACKING_UNAVAILABLE,
@@ -259,6 +260,7 @@
   const canRetryMic = $derived(ui.media.active && micError !== null);
   const effectActive = $derived(loop.activeEffect !== 'none');
   const throwHint = $derived(describeThrowHint(ui.kind, ui.interaction));
+  const throwAvailable = $derived(isThrowAvailable(ui.kind, ui.interaction));
   // M3.2 R7.5: model load failure or a tracking tick failure. Chat, video and the Throw_Button do not depend on it.
   const trackingUnavailable = $derived(loop.models === 'error' || loop.error?.component === 'tracking');
 
@@ -269,8 +271,9 @@
 
   /** Ignored while aria-disabled; the Home_Effect is left unchanged (M3.1 R3.3, R3.6). */
   function throwFireball(): void {
-    if (!ui.interaction.available) return;
-    lobby.controller?.throwFireball();
+    if (!throwAvailable) return;
+    if (ui.kind === 'connected') lobby.controller?.throwFireball();
+    else lobby.controller?.throwFireballLocal();
   }
   const renderAvailability = $derived<RenderAvailability>(
     renderRecovering ? 'recovering' : renderError !== null ? 'failed' : 'ok',
@@ -688,7 +691,7 @@
               <h3 id="cross-screen-heading">Cross-screen <span class="tag">testing</span></h3>
               <button
                 type="button"
-                aria-disabled={!ui.interaction.available}
+                aria-disabled={!throwAvailable}
                 aria-describedby="throw-hint"
                 onclick={throwFireball}
               >

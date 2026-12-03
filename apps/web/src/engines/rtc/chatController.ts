@@ -52,6 +52,7 @@ import {
 } from './chatMachine';
 import {
   createInteractionSession,
+  FIREBALL_FLIGHT_MS,
   type InteractionChangeCause,
   type InteractionSession,
   type InteractionSnapshot,
@@ -193,6 +194,12 @@ export interface ChatController {
    * Returns true exactly when the throw was sent and an Outgoing_Throw started (M3.2 R3.7).
    */
   throwFireball(): boolean;
+  /**
+   * Plays the Outgoing_Throw visual locally while no partner is connected. Sends nothing.
+   * Returns true exactly when a local flight started; false while connected, while a
+   * flight is playing, or after dispose.
+   */
+  throwFireballLocal(): boolean;
   /** Closes the peer and the socket, stops the outgoing tracks and clears timers. Idempotent. */
   dispose(): void;
 }
@@ -241,6 +248,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let interaction: InteractionSession | null = null;
   let interactionMatchId: string | null = null;
   const timerHandles = new Map<ChatTimer['name'], unknown>();
+  /** Local-only Outgoing_Throw played while no partner is connected; never sent anywhere. */
+  let localFlight: number | null = null;
+  let localFlightTimer: unknown = null;
+  let nextLocalFlightId = 1;
 
   let moderationPending: ModerationAction | null = null;
   let sessionCheckPending = false;
@@ -283,8 +294,20 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       moderationPending,
       media: media.snapshot,
       announcement,
-      interaction: interaction?.snapshot ?? IDLE_INTERACTION,
+      interaction: withLocalFlight(interaction?.snapshot ?? IDLE_INTERACTION),
     });
+  }
+
+  function withLocalFlight(base: InteractionSnapshot): InteractionSnapshot {
+    return localFlight === null ? base : Object.freeze({ ...base, outgoing: localFlight });
+  }
+
+  function clearLocalFlight(): void {
+    if (localFlightTimer !== null) {
+      timers.clearTimeout(localFlightTimer);
+      localFlightTimer = null;
+    }
+    localFlight = null;
   }
 
   function publish(): void {
@@ -343,6 +366,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     }
     // Chat_State gate: leaving `connected` clears both flights (R6.1).
     if (!disposed) interaction?.setConnected(state.kind === 'connected');
+    // A partner arrived mid-flight: drop the local flight so nothing plays twice.
+    if (!disposed && state.kind === 'connected') clearLocalFlight();
     if (diagnostics !== undefined && !disposed && state.kind !== notedChatState) {
       notedChatState = state.kind;
       note({ kind: 'chat-state', value: state.kind });
@@ -733,8 +758,23 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       if (disposed) return false;
       return interaction?.throwFireball() ?? false;
     },
+    throwFireballLocal() {
+      if (disposed || state.kind === 'connected' || localFlight !== null) return false;
+      if ((interaction?.snapshot.outgoing ?? null) !== null) return false;
+      const id = nextLocalFlightId++;
+      localFlight = id;
+      localFlightTimer = timers.setTimeout(() => {
+        localFlightTimer = null;
+        if (localFlight !== id) return;
+        localFlight = null;
+        publish();
+      }, FIREBALL_FLIGHT_MS);
+      publish();
+      return true;
+    },
     dispose() {
       if (disposed) return;
+      clearLocalFlight();
       // Release the peer while listeners can still see the Remote_Video cleared.
       closeActivePeer();
       disposeInteraction();

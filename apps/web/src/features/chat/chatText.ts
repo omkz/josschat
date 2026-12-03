@@ -121,7 +121,7 @@ export const SESSION_UNAVAILABLE_NOTICE = 'Sign-in status unavailable';
 /** Cross-screen interaction texts (M3.1 R3.3, R7.2, R7.3, R7.5). */
 export const THROW_FIREBALL_LABEL = 'Throw Fireball';
 export const INTERACTION_UNAVAILABLE = 'Interaction unavailable';
-export const INTERACTION_NEEDS_PARTNER = 'Available while you are connected to a partner';
+export const INTERACTION_NEEDS_PARTNER = 'No partner connected: the fireball plays on your screen only';
 export const FIREBALL_SEND_FAILED = 'Fireball could not be sent';
 
 /**
@@ -141,6 +141,14 @@ export function describeThrowHint(kind: ChatStateKind, interaction: InteractionS
   if (interaction.sendFailed) return FIREBALL_SEND_FAILED;
   if (!interaction.available) return INTERACTION_UNAVAILABLE;
   return null;
+}
+
+/**
+ * Whether the Throw Fireball button is active. Connected: the channel rules apply.
+ * Not connected: a local throw is possible unless one is already playing.
+ */
+export function isThrowAvailable(kind: ChatStateKind, interaction: InteractionSnapshot): boolean {
+  return kind === 'connected' ? interaction.available : interaction.outgoing === null;
 }
 
 /** `m:ss` search time for the searching Chat_State (R6.8). */

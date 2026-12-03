@@ -78,6 +78,7 @@ export function mockLobby(
     setCameraOff: vi.fn(async () => ({ applied: true, elapsedMs: 0 })),
     retryMic: vi.fn(async () => {}),
     throwFireball: vi.fn(() => false),
+    throwFireballLocal: vi.fn(() => false),
     dispose: vi.fn(),
     publish(state: ChatUiState) {
       snapshot = state;

@@ -108,10 +108,11 @@ travels between the panel centres in about 1.2 s and then disappears.
 ### M01 Button availability
 
 1. Sign in on A and open the Secondary_Panel while idle.
-2. Expected: the Throw Fireball button is shown, marked unavailable
-   (`aria-disabled="true"`), still reachable with Tab, with the hint
-   "Available while you are connected to a partner". Activating it does
-   nothing.
+2. Expected: the Throw Fireball button is shown and available
+   (`aria-disabled="false"`), reachable with Tab, with the hint
+   "No partner connected: the fireball plays on your screen only".
+   Activating it plays the outgoing Fireball on your own screen for about
+   1.2 s and sends nothing. While it plays the button is marked unavailable.
 3. Start on A and B and wait for the Match. Expected: once remote video
    plays, the hint disappears and the button becomes available. The
    Connection_Status is the same as in M2.5.

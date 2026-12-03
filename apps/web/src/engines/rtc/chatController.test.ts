@@ -342,6 +342,62 @@ describe('chatController', () => {
     expect(controller.throwFireball()).toBe(false);
   });
 
+  it('throwFireballLocal plays only a local Outgoing_Throw and sends nothing without a partner', () => {
+    let sends = 0;
+    const channel = new MockDataChannel();
+    channel.send = () => {
+      sends += 1;
+    };
+    const { controller, signaling, sessions, timers } = setup(undefined, () => channel);
+    // No Match at all.
+    expect(controller.throwFireballLocal()).toBe(true);
+    const id = controller.snapshot.interaction.outgoing;
+    expect(id).not.toBeNull();
+    expect(controller.snapshot.interaction.incoming).toBeNull();
+    // A second throw while it plays does nothing.
+    expect(controller.throwFireballLocal()).toBe(false);
+    expect(timers.pending.size).toBe(1);
+    [...timers.pending.values()][0]!();
+    expect(controller.snapshot.interaction.outgoing).toBeNull();
+    timers.pending.clear();
+
+    // Searching and connecting (channel not open): still local, still no send.
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    expect(controller.throwFireballLocal()).toBe(true);
+    expect(controller.throwFireball()).toBe(false);
+    expect(sends).toBe(0);
+
+    // Partner connects mid-flight: the local flight is dropped and its timer cancelled.
+    const pendingBefore = timers.pending.size;
+    nth(sessions, 0).emitState({ kind: 'connected' });
+    expect(controller.snapshot.interaction.outgoing).toBeNull();
+    expect(timers.pending.size).toBeLessThan(pendingBefore);
+    expect(controller.throwFireballLocal()).toBe(false);
+
+    // Connected: unchanged path, one send, one Outgoing_Throw.
+    channel.open();
+    expect(controller.throwFireball()).toBe(true);
+    expect(sends).toBe(1);
+    expect(controller.throwFireball()).toBe(false);
+    expect(sends).toBe(1);
+
+    // Partner leaves mid-flight: flight cleared; a new local throw is allowed.
+    signaling.receive({ v, type: 'partner-left', matchId: MATCH_A });
+    expect(controller.snapshot.interaction.outgoing).toBeNull();
+    expect(controller.throwFireballLocal()).toBe(true);
+    expect(sends).toBe(1);
+  });
+
+  it('dispose cancels a playing local flight', () => {
+    const { controller, timers } = setup();
+    expect(controller.throwFireballLocal()).toBe(true);
+    expect(timers.pending.size).toBe(1);
+    controller.dispose();
+    expect(timers.pending.size).toBe(0);
+    expect(controller.throwFireballLocal()).toBe(false);
+  });
+
   it('throwFireball returns false on a send error', () => {
     const channel = new MockDataChannel();
     channel.send = () => {
