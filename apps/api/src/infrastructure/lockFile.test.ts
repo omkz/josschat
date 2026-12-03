@@ -230,6 +230,82 @@ describe('lockFile', () => {
     expect(holderFiles()).toEqual([]);
   });
 
+  describe('foreignHostStale opt-in', () => {
+    const foreign = () => record({ hostname: 'previous-instance', startedAt: '2024-01-01T00:00:00.000Z' });
+    const enabled = { foreignHostStale: true } as const;
+
+    it('takes over a foreign-host api.json for shared acquisition when enabled', () => {
+      acquireShared(dbFile, 'check').release(); // creates the directory
+      const path = join(holders, 'api.json');
+      writeRecord(path, foreign());
+      const api = acquireShared(dbFile, 'api', enabled);
+      expect(JSON.parse(readFileSync(path, 'utf8')).hostname).toBe(hostname());
+      api.release();
+      expect(holderFiles()).toEqual([]);
+      expect(readdirSync(holders).filter((n) => n.includes('.stale-'))).toEqual([]);
+    });
+
+    it('takes over a foreign-host api.json and gate for exclusive acquisition when enabled', () => {
+      acquireShared(dbFile, 'check').release();
+      writeRecord(join(holders, 'api.json'), foreign());
+      writeRecord(gate, foreign());
+      const exclusive = acquireExclusive(dbFile, 'migrate', enabled);
+      expect(holderFiles()).toEqual([]);
+      expect(JSON.parse(readFileSync(gate, 'utf8')).command).toBe('migrate');
+      exclusive.release();
+      expect(existsSync(gate)).toBe(false);
+    });
+
+    it('refuses a foreign-host record when disabled or unset, leaving it untouched', () => {
+      acquireShared(dbFile, 'check').release();
+      const path = join(holders, 'api.json');
+      writeRecord(path, foreign());
+      const before = readFileSync(path, 'utf8');
+      refusal(() => acquireExclusive(dbFile, 'migrate'));
+      refusal(() => acquireExclusive(dbFile, 'migrate', { foreignHostStale: false }));
+      refusal(() => acquireShared(dbFile, 'api'));
+      expect(readFileSync(path, 'utf8')).toBe(before);
+      expect(existsSync(gate)).toBe(false);
+    });
+
+    it('still refuses a live same-host PID and invalid records when enabled', () => {
+      writeRecord(gate, record({ pid: process.pid, command: 'migrate' }));
+      refusal(() => acquireShared(dbFile, 'check', enabled));
+      expect(existsSync(gate)).toBe(true);
+
+      writeFileSync(gate, '{not json');
+      refusal(() => acquireShared(dbFile, 'check', enabled));
+      expect(readFileSync(gate, 'utf8')).toBe('{not json');
+      rmSync(gate);
+
+      acquireShared(dbFile, 'check').release();
+      const path = join(holders, 'api.json');
+      writeFileSync(path, '');
+      refusal(() => acquireShared(dbFile, 'api', enabled));
+      refusal(() => acquireExclusive(dbFile, 'migrate', enabled));
+      expect(readFileSync(path, 'utf8')).toBe('');
+    });
+
+    it('keeps a record that replaced a foreign-host record between inspect and takeover', () => {
+      acquireShared(dbFile, 'check').release();
+      const path = join(holders, 'api.json');
+      writeRecord(path, foreign());
+      const replacement = record({ pid: process.pid, startedAt: '2025-05-05T00:00:00.000Z' });
+      const error = refusal(() =>
+        acquireShared(dbFile, 'api', {
+          // Read when the foreign record is judged, i.e. after it was inspected.
+          get foreignHostStale() {
+            writeRecord(path, replacement); // another process replaced the file after inspection
+            return true;
+          },
+        }),
+      );
+      expect(error.message).toContain('api.json');
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(replacement);
+      expect(readdirSync(holders).filter((n) => n.includes('.stale-'))).toEqual([]);
+    });
+  });
+
   it('release is idempotent and removes only its own file', () => {
     const handle = acquireShared(dbFile, 'api');
     const path = join(holders, 'api.json');

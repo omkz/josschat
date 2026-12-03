@@ -19,6 +19,7 @@ import { type DatabaseHandle } from '../src/infrastructure/database/client';
 import { MIGRATIONS_FOLDER } from '../src/infrastructure/database/migrate';
 import { checkDatabaseForStartup } from '../src/infrastructure/database/startupCheck';
 import { acquireShared, LockRefusedError, type LockHandle } from '../src/infrastructure/lockFile';
+import { lockDepsFromEnv } from '../src/infrastructure/lockEnv';
 import { createLogger } from '../src/infrastructure/logger';
 import { createAuth } from '../src/modules/auth/auth';
 import {
@@ -117,7 +118,7 @@ async function main(argv: readonly string[]): Promise<number> {
   let lock: LockHandle | undefined;
   if (existsSync(config.databaseFile)) {
     try {
-      lock = acquireShared(config.databaseFile, 'operator');
+      lock = acquireShared(config.databaseFile, 'operator', lockDepsFromEnv(process.env));
     } catch (error) {
       io.err(error instanceof LockRefusedError ? error.message : 'Cannot acquire the database lock.');
       return EXIT_FAILURE;

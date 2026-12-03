@@ -112,6 +112,40 @@ describe('migrateCli run', () => {
     handle.close();
   });
 
+  describe('foreign-host api.json left by a previous instance', () => {
+    const leftover = () => {
+      migratedDatabase();
+      mkdirSync(`${dbFile}.locks`);
+      const path = join(`${dbFile}.locks`, 'api.json');
+      writeFileSync(
+        path,
+        JSON.stringify({ pid: 4242, command: 'api', hostname: 'previous-instance', startedAt: '2024-01-01T00:00:00.000Z' }),
+      );
+      return path;
+    };
+
+    it('succeeds and removes the record when JOSSCHAT_LOCK_FOREIGN_HOST_STALE=1', () => {
+      const path = leftover();
+      const before = readFileSync(dbFile);
+      expect(run([], env({ JOSSCHAT_LOCK_FOREIGN_HOST_STALE: '1' }), sink())).toBe(EXIT_OK);
+      expect(out).toEqual(['Database is up to date']);
+      expect(existsSync(path)).toBe(false);
+      expect(existsSync(`${dbFile}.lock`)).toBe(false);
+      expect(readFileSync(dbFile).equals(before)).toBe(true);
+    });
+
+    it('exits 1 with the sanitized lock message and leaves the file when unset', () => {
+      const path = leftover();
+      const content = readFileSync(path, 'utf8');
+      expect(run([], env(), sink())).toBe(EXIT_FAILURE);
+      expect(err.join('\n')).toContain('Database lock refused: api.json');
+      expect(err.join('\n')).toContain('previous-instance');
+      expect(err.join('\n')).not.toContain(dir);
+      expect(readFileSync(path, 'utf8')).toBe(content);
+      expect(existsSync(`${dbFile}.lock`)).toBe(false);
+    });
+  });
+
   it('migrates an empty existing file', () => {
     writeFileSync(dbFile, '');
     expect(run([], env(), sink())).toBe(EXIT_OK);

@@ -23,6 +23,12 @@ backup_dir="${JOSSCHAT_BACKUP_DIR:?JOSSCHAT_BACKUP_DIR is required}"
 
 mkdir -p -m 0700 "$backup_dir"
 
+# Render runs a service with a persistent disk as one instance and stops the old
+# instance before starting the new one (https://render.com/docs/disks), so a lock
+# record from another host at this point is from a dead instance. Opt in to
+# treating it as stale. Same-host live PIDs and unreadable records are still refused.
+export JOSSCHAT_LOCK_FOREIGN_HOST_STALE=1
+
 if [[ -e "$database_file" ]]; then
   pnpm --filter @josschat/api db:migrate:prod
 else

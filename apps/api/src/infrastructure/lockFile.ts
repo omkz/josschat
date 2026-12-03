@@ -38,6 +38,15 @@ export interface LockHandle {
 export interface LockDeps {
   kill?: (pid: number, signal: 0) => void;
   hostname?: () => string;
+  /**
+   * Opt-in, default false. When true, a valid record written by a different hostname is
+   * treated as stale. Only safe where the platform guarantees that no other instance can
+   * use the database file at the same time (Render: a service with a persistent disk runs
+   * as a single instance, and the old instance is stopped before the new one starts;
+   * https://render.com/docs/disks, "Disk limitations and considerations"). Same-host
+   * records are still probed by PID, and invalid records are still refused.
+   */
+  foreignHostStale?: boolean;
 }
 
 export class LockRefusedError extends Error {
@@ -60,6 +69,7 @@ type Inspection =
 interface Context {
   kill: (pid: number, signal: 0) => void;
   hostname: string;
+  foreignHostStale: boolean;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -101,7 +111,7 @@ function inspect(path: string): Inspection {
 }
 
 function isStale(record: LockRecord, ctx: Context): boolean {
-  if (record.hostname !== ctx.hostname) return false;
+  if (record.hostname !== ctx.hostname) return ctx.foreignHostStale;
   try {
     ctx.kill(record.pid, 0);
     return false; // process is alive
@@ -224,6 +234,10 @@ function setup(dbFile: string, command: LockCommand, deps?: LockDeps) {
   const ctx: Context = {
     kill: deps?.kill ?? ((pid, signal) => void process.kill(pid, signal)),
     hostname: (deps?.hostname ?? osHostname)(),
+    // Read lazily, when a foreign-host record is first judged (after inspection).
+    get foreignHostStale() {
+      return deps?.foreignHostStale === true;
+    },
   };
   const record: LockRecord = {
     pid: process.pid,

@@ -9,6 +9,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { EnvSource } from '../config';
 import { acquireShared, LockRefusedError, type LockHandle } from '../lockFile';
+import { lockDepsFromEnv } from '../lockEnv';
 import { openDatabase, type DatabaseHandle, type OpenDatabaseOptions } from './client';
 import { MIGRATIONS_FOLDER } from './migrate';
 import { getSchemaState, newerSchemaMessage } from './pendingMigrations';
@@ -48,7 +49,7 @@ export function run(
   try {
     const toolEnv = loadToolEnv(env, { needsBackupDir: false });
 
-    lock = acquireShared(toolEnv.databaseFile, 'check');
+    lock = acquireShared(toolEnv.databaseFile, 'check', lockDepsFromEnv(env));
 
     const handle = d.openDatabase(toolEnv.databaseFile, { mode: 'readonly' });
     try {

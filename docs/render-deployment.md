@@ -49,7 +49,19 @@ TURN is deferred to milestone M4.5. Connections that need a relay (for example a
 
 The API and the `db:*` commands exit non-zero when they cannot prove an existing lock stale. They do not retry and delete nothing. The message names the lock file by base name and the recorded owner command, PID and host. The lock files are `josschat.db.lock` (exclusive gate) and `josschat.db.locks/<holder>.json` (shared holders, `api.json` for the API), next to the database in `/var/data`.
 
-A lock left by an instance that ran on a different host is never treated as stale, so it needs manual removal:
+### Lock left by a previous Render instance
+
+Cause: a new Render instance has a different hostname. The lock code only probes the PID of records written on the same host, so it refused a record left in `/var/data` by the previous instance (for example `josschat.db.locks/api.json`) and `db:migrate:prod` failed with "Database lock refused". A record survives only when the old process died without running its shutdown (SIGKILL after Render's shutdown delay, out of memory, crash). A normal SIGTERM shutdown closes the database and removes the lock, also on the 10 second deadline path.
+
+Guarantee relied on: [Render's persistent disk documentation](https://render.com/docs/disks) says a disk is accessible by only a single service instance, a service with a disk cannot be scaled to several instances, and on redeploy Render stops the existing instance before it brings up the new one. At start time, a lock record from another host is therefore from a dead instance.
+
+Mechanism: `scripts/render-start.sh` (and only that script) exports `JOSSCHAT_LOCK_FOREIGN_HOST_STALE=1` before the migrate step. The variable is not in `render.yaml`. With it, the API, `db:migrate` and the other `db:*` and `testers` commands treat a valid record from a different host as stale and remove it with the existing race-safe takeover (rename aside, re-inspect, put back if the file was replaced). Without it, behaviour is unchanged. Database contents are not touched.
+
+Still refused, still needing the manual recovery below: a record from the same host whose PID is alive, and a record that is unreadable or invalid. Commands run by hand in the Render Shell do not have the variable set, so a foreign-host record is still refused there.
+
+### Manual recovery
+
+A lock that is not covered above (same-host live PID, unreadable record, or any lock outside `render-start.sh`) needs manual removal:
 
 1. Confirm that no other instance of the service is running (Render dashboard, one instance only, no other deploy in progress).
 2. Remove the named lock file by hand in the Render Shell, for example `rm /var/data/josschat.db.locks/api.json`.
@@ -96,6 +108,7 @@ On a terminal the password is read from a hidden prompt and must be repeated. In
 | Item | Status |
 |---|---|
 | `render.yaml` values and absences, build and start script logic, `/healthz`, static serving, `:prod` commands without `.env`, SIGTERM exit 0 with lock holder file removed | Verified locally by the automated tests of this repository. These are local results, not Render results. |
+| Foreign-host lock takeover with `JOSSCHAT_LOCK_FOREIGN_HOST_STALE=1` (lock unit tests, `db:migrate` CLI test, `render-start.sh` export) | Verified locally by tests only. Not observed on Render. Pending: that a redeploy on Render really leaves such a record and that this recovers it. |
 | pnpm `11.5.3` activation in `scripts/render-build.sh` (`corepack enable` and `corepack prepare`, then a version check) | Pending. Not run on Render's build image. Fallback if it fails: `npm install -g pnpm@11.5.3`. |
 | `NODE_VERSION` `24.14.1` | Pending. The value comes from Render's Node version documentation and satisfies `engines.node` (`>=22.12.0`). It has not been accepted by a real Render build. |
 | Blueprint_Validator (`render blueprints validate`) | Pending. Not run, so no exit code or date is recorded. Run it after installing the Render CLI, then record the real exit code and date here. |

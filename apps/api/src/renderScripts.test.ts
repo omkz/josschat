@@ -37,6 +37,7 @@ beforeEach(() => {
       'if [[ "$1" == "--version" ]]; then echo "${STUB_PNPM_VERSION:-11.5.3}"; exit 0; fi',
       'echo "pnpm $*" >> "$STUB_LOG"',
       'echo "origins=${JOSSCHAT_ALLOWED_ORIGINS-<unset>}" >> "$STUB_LOG"',
+      'echo "foreign-stale=${JOSSCHAT_LOCK_FOREIGN_HOST_STALE-<unset>}" >> "$STUB_LOG"',
       'if [[ -n "${STUB_FAIL_ON:-}" && "$*" == *"$STUB_FAIL_ON"* ]]; then exit 7; fi',
       'exit 0',
     ].join('\n'),
@@ -86,6 +87,13 @@ describe('render-start.sh', () => {
     expect(calls()).toContain('db:migrate:prod\n');
     expect(calls()).not.toContain('--init');
     expect(calls()).toContain('node --import tsx');
+  });
+
+  it('sets the foreign-host lock opt-in for the migrate step', () => {
+    writeFileSync(join(data, 'josschat.db'), '');
+    run('render-start.sh', { RENDER_EXTERNAL_URL: 'https://x.onrender.com' });
+    expect(calls()).toContain('foreign-stale=1');
+    expect(calls()).not.toContain('foreign-stale=<unset>');
   });
 
   it('never starts the API when the migration fails', () => {

@@ -8,6 +8,7 @@
 import { serve } from '@hono/node-server';
 import { loadConfigOrExit } from './infrastructure/config';
 import { MIGRATIONS_FOLDER } from './infrastructure/database/migrate';
+import { lockDepsFromEnv } from './infrastructure/lockEnv';
 import { createLogger } from './infrastructure/logger';
 import { createShutdown } from './infrastructure/shutdown';
 import { createNodeWebSocket } from './infrastructure/websocket';
@@ -19,7 +20,7 @@ import { buildServicesOrRelease, openApiStorage, StartupFailure } from './startu
 const config = loadConfigOrExit();
 const logger = createLogger();
 
-const storage = openApiStorage(config.databaseFile, MIGRATIONS_FOLDER);
+const storage = openApiStorage(config.databaseFile, MIGRATIONS_FOLDER, lockDepsFromEnv(process.env));
 if (!storage.ok) {
   console.error(storage.message);
   process.exit(1);

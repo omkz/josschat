@@ -13,6 +13,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRuntimeMode, validateDatabaseFilePath, type EnvSource } from '../config';
 import { acquireExclusive, LockRefusedError, type LockHandle } from '../lockFile';
+import { lockDepsFromEnv } from '../lockEnv';
 import { openDatabase, type DatabaseHandle, type OpenDatabaseOptions } from './client';
 import { INIT_COMMAND, MIGRATIONS_FOLDER, runMigrations } from './migrate';
 import { getSchemaState, newerSchemaMessage } from './pendingMigrations';
@@ -128,7 +129,7 @@ export function run(
   // without --init takes no lock) and released in `finally`.
   let lock: LockHandle;
   try {
-    lock = acquireExclusive(file, 'migrate');
+    lock = acquireExclusive(file, 'migrate', lockDepsFromEnv(env));
   } catch (error) {
     d.err(error instanceof LockRefusedError ? error.message : 'Cannot acquire the database lock.');
     return EXIT_FAILURE;

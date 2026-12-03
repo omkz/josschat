@@ -11,6 +11,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { EnvSource } from '../config';
 import { acquireExclusive, LockRefusedError, type LockHandle } from '../lockFile';
+import { lockDepsFromEnv } from '../lockEnv';
 import { MIGRATE_COMMAND, MIGRATIONS_FOLDER } from './migrate';
 import {
   loadToolEnv,
@@ -97,7 +98,7 @@ export function run(
       return EXIT_OK;
     }
 
-    lock = acquireExclusive(toolEnv.databaseFile, 'restore');
+    lock = acquireExclusive(toolEnv.databaseFile, 'restore', lockDepsFromEnv(env));
     const options: RestoreOptions = {
       source,
       databaseFile: toolEnv.databaseFile,
