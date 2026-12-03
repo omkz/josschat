@@ -31,7 +31,7 @@ import type { Logger } from '../../infrastructure/logger';
 import type { SessionInfo } from '../auth/session';
 import type { Matchmaker, MatchmakerCommand } from '../matchmaking/matchmaker';
 import type { Eligibility } from '../users/service';
-import { mapCommand, relayOnlyIceConfig, type IceConfigIssuer } from './commands';
+import { mapCommand, relayOnlyIceConfig, type CommandOutcome, type IceConfigIssuer } from './commands';
 import { decideForward } from './forwarding';
 import { errorMessage, type MessageDispatch } from './inbound';
 import type { IntervalTimers } from './lifecycle';
@@ -77,6 +77,8 @@ export interface SignalingDispatcher {
   getHelloState(testerId: string): HelloState;
   /** Executes Matchmaker commands (also used by moderation for `endForBlock`). */
   execute(commands: readonly MatchmakerCommand[]): void;
+  /** Resolves once every pending asynchronous ICE issuance was delivered or dropped (tests). */
+  drained(): Promise<void>;
   /** Resolves once every message queued for the lease so far was handled (tests). */
   settled(lease: ConnectionLease): Promise<void>;
   /** Starts the single Matchmaker tick interval. Idempotent. */
@@ -134,13 +136,24 @@ export function createSignalingDispatcher(options: SignalingDispatcherOptions): 
     if (lease.isCurrent() && lease.conn.isOpen()) lease.conn.send(serializeSignalingMessage(errorMessage(code)));
   }
 
-  /** Fresh ICE_Config per recipient; relay-only for Privacy_Mode, null when no relay exists (R9.4, R9.5). */
+  /**
+   * Fresh ICE_Config per recipient; relay-only for Privacy_Mode, null when no relay exists (R9.4, R9.5).
+   * Synchronous for STUN-only and coturn. For an asynchronous provider (Cloudflare) it returns a
+   * promise; a rejection or an empty relay set is null, so Privacy_Mode never downgrades.
+   */
   const issueIceConfig: IceConfigIssuer = (privacyMode) => {
     if (privacyMode && !ice.relayAvailable) return null;
-    const config: IceConfig = ice.issue(now());
-    if (!privacyMode) return config;
-    const relay = relayOnlyIceConfig(config);
-    return relay.iceServers.length > 0 ? relay : null;
+    const finish = (config: IceConfig): IceConfig | null => {
+      if (!privacyMode) return config;
+      const relay = relayOnlyIceConfig(config);
+      return relay.iceServers.length > 0 ? relay : null;
+    };
+    const issued = ice.issue(now());
+    if (!(issued instanceof Promise)) return finish(issued);
+    return issued.then(finish, () => {
+      logger.warn('ice.issue-failed', { code: 'issue-rejected' });
+      return null;
+    });
   };
 
   function logCommand(command: MatchmakerCommand): void {
@@ -164,12 +177,18 @@ export function createSignalingDispatcher(options: SignalingDispatcherOptions): 
     }
   }
 
+  /**
+   * Per-tester delivery chain, only while an asynchronous issuance is pending. Messages for a
+   * Tester stay in command order (`matched` before a later `match-ended`), and delivery checks
+   * the Tester's current open socket after the await, so a closed or replaced socket gets nothing.
+   * Matchmaker state is never held across an await: commands were already produced.
+   */
+  const outboxes = new Map<string, Promise<void>>();
+
   function execute(commands: readonly MatchmakerCommand[]): void {
     /** Matches that must end because a Privacy_Mode recipient has no relay. */
     const relayFailures = new Map<string, { testerId: string; gen: number; testers: Set<string> }>();
-    for (const command of commands) {
-      if ('matchId' in command && relayFailures.has(command.matchId) && isSetupCommand(command)) continue;
-      const outcome = mapCommand(command, issueIceConfig);
+    const settle = (command: MatchmakerCommand, outcome: CommandOutcome): void => {
       if (outcome.kind === 'relay-unavailable') {
         const failure = relayFailures.get(outcome.matchId) ?? {
           testerId: outcome.testerId,
@@ -178,17 +197,43 @@ export function createSignalingDispatcher(options: SignalingDispatcherOptions): 
         };
         failure.testers.add(outcome.testerId);
         relayFailures.set(outcome.matchId, failure);
-        continue;
+        return;
       }
+      if ('matchId' in command && relayFailures.has(command.matchId) && isSetupCommand(command)) return;
       logCommand(command);
       deliver(outcome.testerId, outcome.message);
-    }
+    };
     // Never fall back to a direct connection (R9.5, R9.6): explain, then end the Match.
-    for (const [matchId, failure] of relayFailures) {
-      logger.warn('match.relay-unavailable', { testerId: failure.testerId, matchId, code: 'relay-unavailable' });
-      for (const testerId of failure.testers) deliver(testerId, errorMessage('relay-unavailable'));
-      execute(matchmaker.connectFailed(failure.testerId, matchId, failure.gen));
+    const finishFailures = (): void => {
+      for (const [matchId, failure] of relayFailures) {
+        logger.warn('match.relay-unavailable', { testerId: failure.testerId, matchId, code: 'relay-unavailable' });
+        for (const testerId of failure.testers) deliver(testerId, errorMessage('relay-unavailable'));
+        execute(matchmaker.connectFailed(failure.testerId, matchId, failure.gen));
+      }
+    };
+    const steps: Promise<void>[] = [];
+    for (const command of commands) {
+      if ('matchId' in command && relayFailures.has(command.matchId) && isSetupCommand(command)) continue;
+      const outcome = mapCommand(command, issueIceConfig);
+      const tester = command.testerId;
+      const tail = outboxes.get(tester);
+      if (!(outcome instanceof Promise) && tail === undefined) {
+        settle(command, outcome);
+        continue;
+      }
+      const step: Promise<void> = Promise.all([tail, outcome])
+        .then(([, resolved]) => settle(command, resolved))
+        .catch(() => logger.error('ws.dispatch-error', { testerId: tester, code: command.type }));
+      outboxes.set(tester, step);
+      void step.then(() => {
+        if (outboxes.get(tester) === step) outboxes.delete(tester);
+      });
+      steps.push(step);
     }
+    if (steps.length === 0) return finishFailures();
+    void Promise.all(steps)
+      .then(finishFailures)
+      .catch(() => logger.error('ws.dispatch-error', { code: 'execute' }));
   }
 
   /** Synchronous when the eligibility check is (better-sqlite3); otherwise resumes after the await. */
@@ -343,6 +388,10 @@ export function createSignalingDispatcher(options: SignalingDispatcherOptions): 
     },
 
     execute,
+
+    async drained() {
+      while (outboxes.size > 0) await Promise.all([...outboxes.values()]);
+    },
 
     async settled(lease) {
       let serial = serials.get(lease);

@@ -48,6 +48,7 @@ describe('loadConfig', () => {
       trustedProxies: ['127.0.0.1', '::1'],
       stunUrls: ['stun:stun.example.com:3478'],
       turn: null,
+      cloudflareTurn: null,
       host: DEFAULT_HOST,
       port: DEFAULT_PORT,
     });
@@ -214,5 +215,46 @@ describe('loadConfig', () => {
     for (const value of [leakedSecret, leakedTurn, 'leaky-origin', '123456']) {
       expect(error.message).not.toContain(value);
     }
+  });
+
+  describe('Cloudflare TURN', () => {
+    const KEY_ID = 'cf-key-id-123';
+    const TOKEN = 'cf-api-token-never-printed';
+
+    it('parses both variables into cloudflareTurn', () => {
+      const config = loadConfig({ ...validEnv, CLOUDFLARE_TURN_KEY_ID: KEY_ID, CLOUDFLARE_TURN_KEY_API_TOKEN: TOKEN });
+      expect(config.cloudflareTurn).toEqual({ keyId: KEY_ID, apiToken: TOKEN });
+      expect(config.turn).toBeNull();
+    });
+
+    it('treats blank values as unset', () => {
+      const config = loadConfig({ ...validEnv, CLOUDFLARE_TURN_KEY_ID: ' ', CLOUDFLARE_TURN_KEY_API_TOKEN: '' });
+      expect(config.cloudflareTurn).toBeNull();
+    });
+
+    it.each([
+      ['CLOUDFLARE_TURN_KEY_API_TOKEN', { CLOUDFLARE_TURN_KEY_ID: KEY_ID }],
+      ['CLOUDFLARE_TURN_KEY_ID', { CLOUDFLARE_TURN_KEY_API_TOKEN: TOKEN }],
+      ['CLOUDFLARE_TURN_KEY_ID', { CLOUDFLARE_TURN_KEY_ID: 'bad/id?x', CLOUDFLARE_TURN_KEY_API_TOKEN: TOKEN }],
+      ['CLOUDFLARE_TURN_KEY_API_TOKEN', { CLOUDFLARE_TURN_KEY_ID: KEY_ID, CLOUDFLARE_TURN_KEY_API_TOKEN: 'has space' }],
+    ] as const)('fails closed naming %s', (variable, overrides) => {
+      const error = configError({ ...validEnv, ...overrides });
+      expect(error.variables).toEqual([variable]);
+      expect(error.message).not.toContain(KEY_ID);
+      expect(error.message).not.toContain(TOKEN);
+      expect(error.message).not.toContain('has space');
+    });
+
+    it('fails closed when combined with coturn, naming the coturn variables only', () => {
+      const error = configError({
+        ...validEnv,
+        CLOUDFLARE_TURN_KEY_ID: KEY_ID,
+        CLOUDFLARE_TURN_KEY_API_TOKEN: TOKEN,
+        JOSSCHAT_TURN_URLS: 'turn:turn.example.com',
+        JOSSCHAT_TURN_SHARED_SECRET: TURN_SECRET,
+      });
+      expect(error.variables).toEqual(['JOSSCHAT_TURN_URLS', 'JOSSCHAT_TURN_SHARED_SECRET']);
+      for (const value of [KEY_ID, TOKEN, TURN_SECRET]) expect(error.message).not.toContain(value);
+    });
   });
 });

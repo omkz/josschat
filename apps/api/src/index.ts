@@ -31,7 +31,7 @@ const services = buildServicesOrRelease(storage.value, () => {
   const auth = createAuth({ db: database.db, config, logger });
   let ice;
   try {
-    ice = createIceCredentialProvider(config);
+    ice = createIceCredentialProvider(config, undefined, { logger });
   } catch (error) {
     throw new StartupFailure(
       error instanceof IceConfigurationError ? `ICE: ${error.message}` : 'ICE: invalid configuration',

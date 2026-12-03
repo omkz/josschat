@@ -22,6 +22,13 @@ export interface TurnConfig {
   readonly sharedSecret: string;
 }
 
+export interface CloudflareTurnConfig {
+  /** Cloudflare TURN key ID (`uid`). Server-only; never logged or sent to clients. */
+  readonly keyId: string;
+  /** Cloudflare TURN key API token (`secret`). Server-only; never logged or sent to clients. */
+  readonly apiToken: string;
+}
+
 export interface ApiConfig {
   readonly mode: RuntimeMode;
   readonly databaseFile: string;
@@ -39,6 +46,8 @@ export interface ApiConfig {
   readonly stunUrls: readonly string[];
   /** Null when no TURN server is configured. */
   readonly turn: TurnConfig | null;
+  /** Null unless both CLOUDFLARE_TURN_* variables are set. Mutually exclusive with `turn`. */
+  readonly cloudflareTurn: CloudflareTurnConfig | null;
   readonly host: string;
   readonly port: number;
 }
@@ -228,6 +237,34 @@ export function loadConfig(env: EnvSource): ApiConfig {
     fail('JOSSCHAT_TURN_URLS', 'missing (required when JOSSCHAT_TURN_SHARED_SECRET is set)');
   }
 
+  // Cloudflare TURN: both variables or neither. Combining it with coturn is ambiguous, so it fails closed.
+  const cfKeyIdRaw = env['CLOUDFLARE_TURN_KEY_ID'];
+  const cfTokenRaw = env['CLOUDFLARE_TURN_KEY_API_TOKEN'];
+  const cfKeyId = cfKeyIdRaw?.trim() ?? '';
+  const cfToken = cfTokenRaw?.trim() ?? '';
+  const cloudflareRequested = !isBlank(cfKeyIdRaw) || !isBlank(cfTokenRaw);
+  if (cloudflareRequested) {
+    if (isBlank(cfKeyIdRaw)) {
+      fail('CLOUDFLARE_TURN_KEY_ID', 'missing (required when CLOUDFLARE_TURN_KEY_API_TOKEN is set)');
+    } else if (!/^[A-Za-z0-9_-]{1,128}$/.test(cfKeyId)) {
+      fail('CLOUDFLARE_TURN_KEY_ID', 'must be 1 to 128 letters, digits, hyphens or underscores');
+    }
+    if (isBlank(cfTokenRaw)) {
+      fail('CLOUDFLARE_TURN_KEY_API_TOKEN', 'missing (required when CLOUDFLARE_TURN_KEY_ID is set)');
+    } else if (!/^[\x21-\x7E]{1,512}$/.test(cfToken)) {
+      fail('CLOUDFLARE_TURN_KEY_API_TOKEN', 'must be 1 to 512 printable characters without spaces');
+    }
+    if (turnUrls.length > 0) {
+      fail('JOSSCHAT_TURN_URLS', 'must not be set together with CLOUDFLARE_TURN_KEY_ID (choose one TURN provider)');
+    }
+    if (!isBlank(turnSecretRaw)) {
+      fail(
+        'JOSSCHAT_TURN_SHARED_SECRET',
+        'must not be set together with CLOUDFLARE_TURN_KEY_API_TOKEN (choose one TURN provider)',
+      );
+    }
+  }
+
   const hostRaw = env['HOST'];
   const host = isBlank(hostRaw) ? DEFAULT_HOST : hostRaw.trim();
   if (/\s/.test(host)) {
@@ -258,6 +295,7 @@ export function loadConfig(env: EnvSource): ApiConfig {
       turnUrls.length > 0
         ? Object.freeze({ urls: Object.freeze(turnUrls), sharedSecret: turnSecretRaw?.trim() ?? '' })
         : null,
+    cloudflareTurn: cloudflareRequested ? Object.freeze({ keyId: cfKeyId, apiToken: cfToken }) : null,
     host,
     port,
   });

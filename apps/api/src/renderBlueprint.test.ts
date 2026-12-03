@@ -91,6 +91,8 @@ describe('render.yaml', () => {
     expect(keys.sort()).toEqual(
       [
         'BETTER_AUTH_SECRET',
+        'CLOUDFLARE_TURN_KEY_API_TOKEN',
+        'CLOUDFLARE_TURN_KEY_ID',
         'JOSSCHAT_BACKUP_DIR',
         'JOSSCHAT_DATABASE_FILE',
         'JOSSCHAT_STUN_URLS',
@@ -98,7 +100,11 @@ describe('render.yaml', () => {
         'NODE_VERSION',
       ].sort(),
     );
-    expect(code).not.toMatch(/(?:password|token)/i);
+    // The Cloudflare TURN variables are dashboard-only (`sync: false`), with no value.
+    expect(envValue('CLOUDFLARE_TURN_KEY_ID')).toBe('sync: false');
+    expect(envValue('CLOUDFLARE_TURN_KEY_API_TOKEN')).toBe('sync: false');
+    const withoutCloudflareKeys = code.replace(/^\s*- key: CLOUDFLARE_TURN_KEY_API_TOKEN$/m, '');
+    expect(withoutCloudflareKeys).not.toMatch(/(?:password|token)/i);
     // Only BETTER_AUTH_SECRET may mention "secret", and only by key name.
     expect(code.match(/secret/gi)?.length ?? 0).toBe(1);
   });

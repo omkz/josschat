@@ -17,7 +17,7 @@ import { errorMessage } from './inbound';
  * Issues a fresh ICE_Config for one recipient. Returns null when `privacyMode`
  * is on and no relay (TURN) entry can be issued.
  */
-export type IceConfigIssuer = (privacyMode: boolean) => IceConfig | null;
+export type IceConfigIssuer = (privacyMode: boolean) => IceConfig | null | Promise<IceConfig | null>;
 
 export type CommandOutcome =
   | { readonly kind: 'send'; readonly testerId: string; readonly message: ServerMessage }
@@ -36,7 +36,14 @@ export function relayOnlyIceConfig(config: IceConfig): IceConfig {
   return { iceServers };
 }
 
-export function mapCommand(command: MatchmakerCommand, issueIceConfig: IceConfigIssuer): CommandOutcome {
+/**
+ * Stays synchronous when the issuer is (STUN-only, coturn); returns a promise only when the
+ * issuer returns one (Cloudflare), so the synchronous path is unchanged.
+ */
+export function mapCommand(
+  command: MatchmakerCommand,
+  issueIceConfig: IceConfigIssuer,
+): CommandOutcome | Promise<CommandOutcome> {
   const v = PROTOCOL_VERSION;
   const send = (message: ServerMessage): CommandOutcome => ({ kind: 'send', testerId: command.testerId, message });
 
@@ -44,29 +51,27 @@ export function mapCommand(command: MatchmakerCommand, issueIceConfig: IceConfig
     case 'searching':
       return send({ v, type: 'searching' });
     case 'matched': {
-      const iceConfig = issueIceConfig(command.privacyMode);
-      if (iceConfig === null) return relayUnavailable(command);
       const { matchId, gen, role } = command;
-      return send({ v, type: 'matched', matchId, gen, role, iceConfig });
+      return withIce(command, issueIceConfig, (iceConfig) => send({ v, type: 'matched', matchId, gen, role, iceConfig }));
     }
     case 'match-resumed': {
-      const iceConfig = issueIceConfig(command.privacyMode);
-      if (iceConfig === null) return relayUnavailable(command);
       const { matchId, gen, role, privacyMode, renegotiate } = command;
-      return send({ v, type: 'match-resumed', matchId, gen, role, iceConfig, privacyMode, renegotiate });
+      return withIce(command, issueIceConfig, (iceConfig) =>
+        send({ v, type: 'match-resumed', matchId, gen, role, iceConfig, privacyMode, renegotiate }),
+      );
     }
     case 'partner-resumed': {
-      const iceConfig = issueIceConfig(command.privacyMode);
-      if (iceConfig === null) return relayUnavailable(command);
       const { matchId, gen, renegotiate } = command;
-      return send({ v, type: 'partner-resumed', matchId, gen, iceConfig, renegotiate });
+      return withIce(command, issueIceConfig, (iceConfig) =>
+        send({ v, type: 'partner-resumed', matchId, gen, iceConfig, renegotiate }),
+      );
     }
     case 'negotiation': {
       // An ICE restart gathers new candidates, so it needs unexpired TURN credentials.
-      const iceConfig = issueIceConfig(command.privacyMode);
-      if (iceConfig === null) return relayUnavailable(command);
       const { matchId, gen, reason } = command;
-      return send({ v, type: 'negotiation', matchId, gen, reason, iceConfig });
+      return withIce(command, issueIceConfig, (iceConfig) =>
+        send({ v, type: 'negotiation', matchId, gen, reason, iceConfig }),
+      );
     }
     case 'partner-reconnecting':
       return send({ v, type: 'partner-reconnecting', matchId: command.matchId });
@@ -77,6 +82,17 @@ export function mapCommand(command: MatchmakerCommand, issueIceConfig: IceConfig
     case 'rejected':
       return send(errorMessage('request-rejected'));
   }
+}
+
+function withIce(
+  command: { testerId: string; matchId: string; gen: number; privacyMode: boolean },
+  issueIceConfig: IceConfigIssuer,
+  build: (iceConfig: IceConfig) => CommandOutcome,
+): CommandOutcome | Promise<CommandOutcome> {
+  const issued = issueIceConfig(command.privacyMode);
+  const finish = (iceConfig: IceConfig | null): CommandOutcome =>
+    iceConfig === null ? relayUnavailable(command) : build(iceConfig);
+  return issued instanceof Promise ? issued.then(finish) : finish(issued);
 }
 
 function relayUnavailable(command: { testerId: string; matchId: string; gen: number }): CommandOutcome {

@@ -25,7 +25,8 @@ function issuer(relay = true): IceConfigIssuer & { calls: boolean[] } {
   return Object.assign(issue, { calls });
 }
 
-function sent(outcome: CommandOutcome) {
+function sent(outcome: CommandOutcome | Promise<CommandOutcome>) {
+  if (outcome instanceof Promise) throw new Error('expected a synchronous outcome');
   if (outcome.kind !== 'send') throw new Error(`expected send, got ${outcome.kind}`);
   expect(serverMessage.safeParse(outcome.message).success).toBe(true);
   return outcome;

@@ -37,7 +37,26 @@ Optional dashboard variables, not declared in the Blueprint:
 - `JOSSCHAT_TRUSTED_PROXIES`: comma-separated exact IPv4 or IPv6 addresses of proxies whose forwarded client IP is trusted. Set it only to proxy addresses you have verified. Leave it empty otherwise.
 - `JOSSCHAT_ALLOWED_ORIGINS`: see the next section.
 
-TURN is deferred to milestone M4.5. Connections that need a relay (for example across restrictive networks) are not covered by this deployment. Do not set `JOSSCHAT_TURN_URLS` or `JOSSCHAT_TURN_SHARED_SECRET` for this deployment.
+## TURN relay (Cloudflare, milestone M4.5)
+
+Connections across restrictive networks, and Privacy Mode (relay only), need a TURN relay. The API supports Cloudflare Realtime TURN through two optional dashboard variables, declared in the Blueprint with `sync: false` and no value (enter them as Render dashboard secrets):
+
+| Variable | Rule |
+|---|---|
+| `CLOUDFLARE_TURN_KEY_ID` | The `uid` of a Cloudflare TURN key. Letters, digits, hyphen, underscore. |
+| `CLOUDFLARE_TURN_KEY_API_TOKEN` | The `secret` of that TURN key. Server-only. |
+
+- Set both or neither. A partial setting fails startup and the error names only the missing variable, never a value.
+- Cloudflare TURN cannot be combined with the coturn variables (`JOSSCHAT_TURN_URLS`, `JOSSCHAT_TURN_SHARED_SECRET`). Setting both providers is ambiguous and fails startup. Without any TURN variable the API issues STUN only, and `hello.relayAvailable` is `false`.
+- For each match, reconnect and ICE restart recipient the API requests short-lived credentials (`POST https://rtc.live.cloudflare.com/v1/turn/keys/<key id>/credentials/generate-ice-servers`, bearer token, body `{"ttl": 3600}` seconds). The lifetime is `TURN_CREDENTIAL_TTL_MS` and is clamped to at most 48 hours, the documented limit. The request has a 5 second timeout, a 16 KiB response cap, and does not follow redirects. Source: [Cloudflare: Generate credentials](https://developers.cloudflare.com/realtime/turn/generate-credentials/) and [TURN FAQ](https://developers.cloudflare.com/realtime/turn/faq/).
+- Cloudflare's STUN entries are ignored. The configured `JOSSCHAT_STUN_URLS` stay first, and only valid `turn:` and `turns:` entries with credentials are kept (at most 4 servers in total).
+- `relayAvailable` is `true` whenever both variables are set. The credentials are not checked at startup; a wrong key shows up at the first issue as `ice.cloudflare-failed`.
+- On failure (timeout, network error, non-2xx, non-JSON, oversize or malformed response, or no TURN entry) the API logs the event `ice.cloudflare-failed` with one reason code (`timeout`, `network-error`, `http-error`, `invalid-response`, `oversize-response`, `no-relay`). It never logs the key ID, token, URL or response.
+  - Normal matches continue with the STUN-only configuration. They may fail to connect behind strict NATs, and the existing connect-failed handling applies.
+  - Privacy Mode matches never downgrade to a direct or STUN connection. The match ends with the existing `relay-unavailable` error and both peers return to idle.
+- Credentials are issued asynchronously. Messages to one tester keep their order, and nothing is sent to a socket that closed or was replaced while issuance was pending.
+
+Not covered: coturn is not part of this deployment (the coturn variables remain undeclared in the Blueprint).
 
 ## Origin and custom domain
 
@@ -116,4 +135,5 @@ On a terminal the password is read from a hidden prompt and must be repeated. In
 | Render's shutdown delay against the API's 10 second shutdown deadline | Pending. |
 | `PORT` and `apps/web/dist` as used on Render | Pending on Render. |
 | Render Shell environment variables, hidden password prompt and restore procedure | Pending. |
+| Cloudflare TURN issuance (request shape, TTL clamp, normalization, failure handling, Privacy Mode fail-closed) | Verified locally by automated tests with an injected `fetch` only. Pending: a real TURN key, a live `generate-ice-servers` response, a relay candidate in a browser, and the Render dashboard variable entry. The minimum accepted `ttl` is not documented by Cloudflare. |
 | Every other Render-hosted result (build, deploy, health check, disk persistence, snapshots, WebSocket and WebRTC behavior through Render) | Pending. No deployment has been made. |

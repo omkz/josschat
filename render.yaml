@@ -31,3 +31,8 @@ services:
       # Set in the Render dashboard. Value is never stored in this file.
       - key: JOSSCHAT_STUN_URLS
         sync: false
+      # Cloudflare TURN (set both or neither, in the Render dashboard). Values are never stored here.
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_KEY_API_TOKEN
+        sync: false
