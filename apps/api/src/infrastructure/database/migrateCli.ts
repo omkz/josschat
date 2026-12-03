@@ -50,6 +50,34 @@ const defaultDeps: MigrateCliDeps = {
 
 const USAGE = 'Usage: db:migrate [--init]';
 
+const SQLITE_CODE_ALLOWLIST: ReadonlySet<string> = new Set([
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_CORRUPT',
+  'SQLITE_NOTADB',
+  'SQLITE_READONLY',
+  'SQLITE_IOERR',
+  'SQLITE_FULL',
+  'SQLITE_CANTOPEN',
+  'SQLITE_PERM',
+  'SQLITE_CONSTRAINT',
+]);
+
+function codeOf(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code !== 'string') return null;
+  // Drivers may append an extended code, e.g. SQLITE_IOERR_READ.
+  const base = code.split('_').slice(0, 2).join('_');
+  return SQLITE_CODE_ALLOWLIST.has(code) ? code : SQLITE_CODE_ALLOWLIST.has(base) ? base : null;
+}
+
+/** Fixed message plus an allowlisted SQLite code name; never driver text, paths or SQL. */
+function sanitizedFailure(prefix: string, error: unknown): string {
+  const code = codeOf(error) ?? codeOf((error as { cause?: unknown } | null)?.cause);
+  return code === null ? `${prefix}.` : `${prefix} (${code}).`;
+}
+
 export function run(
   argv: readonly string[],
   env: EnvSource,
@@ -110,7 +138,7 @@ export function run(
     handle = d.openDatabase(file, { mode: init ? 'create' : 'existing' });
   } catch (error) {
     lock.release();
-    d.err(`Cannot open database: ${error instanceof Error ? error.message : String(error)}`);
+    d.err(sanitizedFailure('Cannot open database', error));
     return EXIT_FAILURE;
   }
 
@@ -144,14 +172,14 @@ export function run(
     try {
       runMigrations(handle.db, d.migrationsFolder);
     } catch (error) {
-      d.err(`Migration failed: ${error instanceof Error ? error.message : String(error)}`);
+      d.err(sanitizedFailure('Migration failed', error));
       if (backupName !== null) d.err(`Backup before migration: ${backupName}`);
       return EXIT_FAILURE;
     }
     d.out(init ? 'Initialized new database' : 'Migrations applied');
     return EXIT_OK;
   } catch (error) {
-    d.err(`Migration failed: ${error instanceof Error ? error.message : String(error)}`);
+    d.err(sanitizedFailure('Migration failed', error));
     return EXIT_FAILURE;
   } finally {
     handle.close();

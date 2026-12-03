@@ -80,3 +80,12 @@ describe('Origin guard on /api (R5.3, R16.2)', () => {
     expect((await post(app, 'https://chat.example.com')).status).toBe(404);
   });
 });
+
+describe('GET /healthz (render-blueprint R4.1, R4.2)', () => {
+  it('returns 200 with an empty body without Origin header or authentication', async () => {
+    const response = await appFor().request('/healthz');
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('');
+    expect(response.headers.get('origin')).toBeNull();
+  });
+});

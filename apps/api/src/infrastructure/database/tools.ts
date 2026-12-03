@@ -6,7 +6,7 @@
  * other configuration values (R1.7).
  */
 import Database from 'better-sqlite3';
-import { accessSync, chmodSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -243,19 +243,55 @@ export interface RestoreSourceInfo {
   readonly schema: SchemaState;
 }
 
+function realOrResolved(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** True when `source` is the live database or its `-wal` or `-shm` file, compared by real path. */
+function isLiveDatabaseFamily(source: string, liveDatabaseFile: string): boolean {
+  const realSource = realOrResolved(source);
+  const liveDir = realOrResolved(dirname(liveDatabaseFile));
+  const liveName = basename(liveDatabaseFile);
+  return ['', '-wal', '-shm'].some((suffix) => realSource === join(liveDir, liveName + suffix));
+}
+
+/** True when the Drizzle migrations table exists and holds at least one row. */
+function hasAppliedMigration(sqlite: Database.Database): boolean {
+  const table = sqlite
+    .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'")
+    .get();
+  if (!table) return false;
+  return sqlite.prepare('SELECT 1 AS found FROM "__drizzle_migrations" LIMIT 1').get() !== undefined;
+}
+
 /**
- * Validates a restore source without changing anything: it must be a file,
- * pass the Integrity_Check and must not have a `newer` schema.
+ * Validates a restore source without changing anything: it must be a regular
+ * file (not a symbolic link), not the live database or its -wal/-shm files,
+ * non-empty, pass the Integrity_Check, have an applied migration and must not
+ * have a `newer` schema.
  */
-export function validateRestoreSource(source: string, migrationsFolder: string): RestoreSourceInfo {
+export function validateRestoreSource(
+  source: string,
+  migrationsFolder: string,
+  liveDatabaseFile?: string,
+): RestoreSourceInfo {
   const name = basename(source);
   let stat;
   try {
-    stat = statSync(source);
+    stat = lstatSync(source);
   } catch {
     throw new ToolError(`Backup file not found: ${name}`);
   }
+  if (stat.isSymbolicLink()) throw new ToolError(`Backup file is a symbolic link: ${name}. Nothing was changed.`);
   if (!stat.isFile()) throw new ToolError(`Backup file is not a regular file: ${name}`);
+  if (liveDatabaseFile !== undefined && isLiveDatabaseFamily(source, liveDatabaseFile)) {
+    throw new ToolError(`Backup file is the live database or one of its -wal or -shm files: ${name}. Nothing was changed.`);
+  }
+  if (stat.size === 0) throw new ToolError(`Backup file is empty: ${name}. Nothing was changed.`);
 
   let schema: SchemaState;
   try {
@@ -263,6 +299,9 @@ export function validateRestoreSource(source: string, migrationsFolder: string):
     if (!result.ok) throw new ToolError(`Backup file failed the integrity check: ${name}. Nothing was changed.`);
     const handle = openDatabase(source, { mode: 'readonly' });
     try {
+      if (!hasAppliedMigration(handle.sqlite)) {
+        throw new ToolError(`Backup file has no applied migration: ${name}. Nothing was changed.`);
+      }
       schema = getSchemaState(handle.db, migrationsFolder);
     } finally {
       handle.close();

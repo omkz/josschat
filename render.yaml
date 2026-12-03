@@ -1,0 +1,33 @@
+# Render Blueprint for the JossChat closed-beta deployment.
+# One web service, one persistent disk, one instance. No secrets in this file.
+# Operations guide: docs/render-deployment.md
+services:
+  - type: web
+    name: josschat
+    runtime: node
+    region: singapore
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /healthz
+    buildCommand: ./scripts/render-build.sh
+    startCommand: ./scripts/render-start.sh
+    disk:
+      name: josschat-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Exact full version listed on https://render.com/docs/node-version
+      # (history of default versions). Satisfies engines.node >=22.12.0.
+      - key: NODE_VERSION
+        value: 24.14.1
+      - key: JOSSCHAT_DATABASE_FILE
+        value: /var/data/josschat.db
+      - key: JOSSCHAT_BACKUP_DIR
+        value: /var/data/backups
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      # Set in the Render dashboard. Value is never stored in this file.
+      - key: JOSSCHAT_STUN_URLS
+        sync: false

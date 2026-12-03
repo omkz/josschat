@@ -127,6 +127,7 @@ pnpm --filter @josschat/api testers revoke-sessions <email>
 - Backup files contain personal data (tester emails, password hashes, sessions, reports). They are created with mode 0600, are never deleted automatically (you decide the retention), stay out of git (`apps/api/backups/` is ignored) and must never sit in a directory a web server serves.
 - Production needs persistent storage for the database file and a backup directory, ideally on a different volume. The hosting provider is undecided, so no provider setup is documented. Network file systems with unreliable locking are not supported.
 - Manual verification steps for backup, restore, the pre-migration backup, Ctrl+C shutdown and lock refusal are in [`docs/m4-1-manual-verification.md`](docs/m4-1-manual-verification.md). The technical audit is in [`docs/m4-1-technical-audit.md`](docs/m4-1-technical-audit.md).
+- The Render Blueprint deployment guide, including pending results, is [`docs/render-deployment.md`](docs/render-deployment.md).
 
 **Third-party notices**
 

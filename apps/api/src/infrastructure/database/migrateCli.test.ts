@@ -141,6 +141,49 @@ describe('migrateCli run', () => {
     expect(err.join('\n')).toContain('Migration failed');
   });
 
+  describe('sanitized failure output', () => {
+    const leaky = (code?: string) =>
+      Object.assign(new Error(`unable to open /secret/dir/leak.db: near "SELECT secret_col FROM users": syntax error`), {
+        ...(code === undefined ? {} : { code }),
+      });
+    const expectNoLeak = () => {
+      const text = allOutput();
+      expect(text).not.toContain('/secret');
+      expect(text).not.toContain('leak.db');
+      expect(text).not.toContain('SELECT');
+      expect(text).not.toContain('secret_col');
+    };
+
+    it('open failure prints a fixed message with an allowlisted code only', () => {
+      migratedDatabase();
+      const failing = () => {
+        throw leaky('SQLITE_CANTOPEN');
+      };
+      expect(run([], env(), { ...sink(), openDatabase: failing })).toBe(EXIT_FAILURE);
+      expect(err).toEqual(['Cannot open database (SQLITE_CANTOPEN).']);
+      expectNoLeak();
+    });
+
+    it('migration failure omits driver text and unknown codes', () => {
+      migratedDatabase();
+      const throwing = new Proxy({}, { get: () => { throw leaky('SQLITE_SECRET_CODE'); } });
+      const fakeOpen = () => ({ db: throwing, sqlite: {}, close: () => undefined }) as never;
+      expect(run([], env(), { ...sink(), openDatabase: fakeOpen })).toBe(EXIT_FAILURE);
+      expect(err).toEqual(['Migration failed.']);
+      expectNoLeak();
+    });
+
+    it('a failing real migration prints no SQL text', () => {
+      migratedDatabase();
+      const folder = folderWithExtraMigration();
+      writeFileSync(join(folder, '9999_test_extra.sql'), 'SELECT secret_col FROM nowhere;\n');
+      expect(run([], env(), { ...sink(), migrationsFolder: folder })).toBe(EXIT_FAILURE);
+      expect(err.join('\n')).toContain('Migration failed');
+      expect(allOutput()).not.toContain('secret_col');
+      expect(allOutput()).not.toContain('nowhere');
+    });
+  });
+
   it('never prints the database path', () => {
     mkdirSync(join(dir, 'sub'));
     const nested = join(dir, 'sub', 'secretname.db');

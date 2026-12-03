@@ -1,0 +1,106 @@
+# Render deployment guide
+
+This guide covers the Render Blueprint in [`render.yaml`](../render.yaml), which deploys JossChat for the closed-beta tester cohort. It describes what the repository contains and what is still unverified. Nothing here was run on Render.
+
+## Scope
+
+- The deployment serves the restricted tester cohort only. Public random chat remains unapproved and needs a separate trust and safety review.
+- The implementation work performed no deployment, no spending and no Render account action.
+- Live payments and public matchmaking stay off.
+
+## Topology and deploy interruption
+
+- One web service named `josschat` (region `singapore`, plan `starter`, `numInstances: 1`) with one 1 GB persistent disk mounted at `/var/data`.
+- The service must stay at one instance. Matchmaking is in memory and the SQLite database is a local file guarded by a database lock. Do not add scaling settings or a second instance.
+- Each deploy or restart interrupts the service. For a service with a disk, Render stops the old instance before it starts the new one. Render sends SIGKILL after its fixed shutdown delay if the process has not exited. The API has its own bounded shutdown (10 seconds by default, `DEFAULT_SHUTDOWN_DEADLINE_MS` in `apps/api/src/infrastructure/shutdown.ts`). Whether this fits inside Render's delay is pending (see the table below).
+- The build runs `scripts/render-build.sh`. It reads and writes no database, backup directory or disk path.
+- The start command runs `scripts/render-start.sh`. It creates `JOSSCHAT_BACKUP_DIR`, runs `db:migrate:prod` (with `--init` only when the database file is missing), then `exec`s `node --import tsx src/index.ts` from `apps/api`. If the migration fails, the API does not start. The script never deletes a lock file.
+- Render checks `GET /healthz`, which returns 200 with an empty body.
+
+## Backups and build network needs
+
+- The only backups are the persistent disk snapshots and the files written by `db:backup` into `/var/data/backups`. There is no other backup.
+- The build needs network access to the npm registry (dependency install) and to `storage.googleapis.com` (the pinned MediaPipe model downloads of `pnpm setup:models`, checked by SHA-256). If either is unreachable or a hash differs, the build fails and the frontend build does not run.
+
+## Variables
+
+The Blueprint sets `NODE_ENV`, `NODE_VERSION`, `JOSSCHAT_DATABASE_FILE`, `JOSSCHAT_BACKUP_DIR` and a generated `BETTER_AUTH_SECRET`. It contains no secret value.
+
+Dashboard variable (declared with `sync: false`, so Render asks for it):
+
+| Variable | Rule |
+|---|---|
+| `JOSSCHAT_STUN_URLS` | Required. Comma-separated `stun:` or `stuns:` URLs, each with a host and an optional port, for example `stun:stun.example.org:3478`. |
+
+Optional dashboard variables, not declared in the Blueprint:
+
+- `JOSSCHAT_TRUSTED_PROXIES`: comma-separated exact IPv4 or IPv6 addresses of proxies whose forwarded client IP is trusted. Set it only to proxy addresses you have verified. Leave it empty otherwise.
+- `JOSSCHAT_ALLOWED_ORIGINS`: see the next section.
+
+TURN is deferred to milestone M4.5. Connections that need a relay (for example across restrictive networks) are not covered by this deployment. Do not set `JOSSCHAT_TURN_URLS` or `JOSSCHAT_TURN_SHARED_SECRET` for this deployment.
+
+## Origin and custom domain
+
+- If `JOSSCHAT_ALLOWED_ORIGINS` is unset or blank, `render-start.sh` sets it to `RENDER_EXTERNAL_URL`. A non-blank value is left unchanged.
+- `RENDER_EXTERNAL_URL` is the `onrender.com` URL only. For a custom domain, set `JOSSCHAT_ALLOWED_ORIGINS` in the dashboard to the exact `https://` origin (scheme and host, no path).
+- If both are blank, the API configuration check fails closed and the service does not start.
+
+## Manual recovery from a refused database lock
+
+The API and the `db:*` commands exit non-zero when they cannot prove an existing lock stale. They do not retry and delete nothing. The message names the lock file by base name and the recorded owner command, PID and host. The lock files are `josschat.db.lock` (exclusive gate) and `josschat.db.locks/<holder>.json` (shared holders, `api.json` for the API), next to the database in `/var/data`.
+
+A lock left by an instance that ran on a different host is never treated as stale, so it needs manual removal:
+
+1. Confirm that no other instance of the service is running (Render dashboard, one instance only, no other deploy in progress).
+2. Remove the named lock file by hand in the Render Shell, for example `rm /var/data/josschat.db.locks/api.json`.
+3. Restart the service.
+
+Do not remove a lock while any instance may still be running.
+
+## Render Shell operations
+
+Open the Render Shell of the running service. The commands below are the `:prod` variants, which load no `.env` file. Run them from the repository directory. Whether the Render Shell exposes the service environment variables (`JOSSCHAT_DATABASE_FILE` and others) to these commands is pending.
+
+| Command | Purpose |
+|---|---|
+| `pnpm --filter @josschat/api db:backup:prod` | Write a verified backup into `JOSSCHAT_BACKUP_DIR`. |
+| `pnpm --filter @josschat/api db:check:prod` | Integrity check. Prints `OK` or problem counts. |
+| `pnpm --filter @josschat/api db:prune:prod` | Delete expired sessions and verifications. |
+| `pnpm --filter @josschat/api db:restore:prod <backup-file>` | Validate a backup and show what would happen. Add `--yes` to replace the database. |
+| `pnpm --filter @josschat/api testers:prod <command>` | Tester and Administrator accounts (below). |
+
+`db:restore:prod --yes` takes the exclusive database lock, so it is refused while the API holds its shared lock. It also writes a safety backup first. How to run it on Render with the API stopped is not verified; do not attempt a restore on live data without a fresh `db:backup:prod` and a disk snapshot.
+
+### First Administrator and tester accounts
+
+The account commands need an existing, fully migrated database (the service creates it on first start). Public email signup is disabled, so every account is created this way.
+
+First Administrator:
+
+```sh
+pnpm --filter @josschat/api testers:prod create-admin <email>
+```
+
+Tester:
+
+```sh
+pnpm --filter @josschat/api testers:prod create <email>
+```
+
+Other commands: `disable <email>`, `enable <email>`, `revoke-sessions <email>`, `list-reports [--limit <n>]`, `remove-block <emailA> <emailB>`. Running `testers:prod` without a valid command prints the usage text.
+
+On a terminal the password is read from a hidden prompt and must be repeated. In a pipe it is read from standard input. Passwords are never passed as an argument, environment variable, Blueprint value or log entry. Whether the Render Shell provides a terminal that supports the hidden prompt is pending; if it does not, pipe the password on standard input from a source that does not store it.
+
+## Verified and pending
+
+| Item | Status |
+|---|---|
+| `render.yaml` values and absences, build and start script logic, `/healthz`, static serving, `:prod` commands without `.env`, SIGTERM exit 0 with lock holder file removed | Verified locally by the automated tests of this repository. These are local results, not Render results. |
+| pnpm `11.5.3` activation in `scripts/render-build.sh` (`corepack enable` and `corepack prepare`, then a version check) | Pending. Not run on Render's build image. Fallback if it fails: `npm install -g pnpm@11.5.3`. |
+| `NODE_VERSION` `24.14.1` | Pending. The value comes from Render's Node version documentation and satisfies `engines.node` (`>=22.12.0`). It has not been accepted by a real Render build. |
+| Blueprint_Validator (`render blueprints validate`) | Pending. Not run, so no exit code or date is recorded. Run it after installing the Render CLI, then record the real exit code and date here. |
+| Effect of an empty `JOSSCHAT_TRUSTED_PROXIES` on the sign-in rate limiter behind Render's proxy | Pending. Not observed. The limiter may see Render's proxy address instead of the client address. |
+| Render's shutdown delay against the API's 10 second shutdown deadline | Pending. |
+| `PORT` and `apps/web/dist` as used on Render | Pending on Render. |
+| Render Shell environment variables, hidden password prompt and restore procedure | Pending. |
+| Every other Render-hosted result (build, deploy, health check, disk persistence, snapshots, WebSocket and WebRTC behavior through Render) | Pending. No deployment has been made. |

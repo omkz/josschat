@@ -44,6 +44,8 @@ export interface ServerRuntimeOptions {
   /** Runtime WebSocket upgrade helper (Node: `createNodeWebSocket().upgradeWebSocket`). */
   readonly upgradeWebSocket: SignalingUpgrade;
   readonly timing?: RuntimeTiming;
+  /** Built frontend directory served by the app. Unset: no static serving. */
+  readonly staticDir?: string;
 }
 
 export interface ServerRuntime {
@@ -59,7 +61,7 @@ export interface ServerRuntime {
 }
 
 export function createServerRuntime(options: ServerRuntimeOptions): ServerRuntime {
-  const { config, logger, db, auth, ice, upgradeWebSocket, timing = {} } = options;
+  const { config, logger, db, auth, ice, upgradeWebSocket, timing = {}, staticDir } = options;
 
   const matchmaker = new Matchmaker({
     clock: () => Date.now(),
@@ -99,6 +101,7 @@ export function createServerRuntime(options: ServerRuntimeOptions): ServerRuntim
     auth,
     db,
     moderation,
+    ...(staticDir === undefined ? {} : { staticDir }),
     admin: {
       registry,
       matchmaker,

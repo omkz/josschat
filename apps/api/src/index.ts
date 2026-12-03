@@ -44,6 +44,8 @@ const services = buildServicesOrRelease(storage.value, () => {
     auth,
     ice,
     upgradeWebSocket: webSocket.upgradeWebSocket,
+    // Read here, not in config.ts: static serving is optional and provider-neutral.
+    ...(process.env['JOSSCHAT_STATIC_DIR'] ? { staticDir: process.env['JOSSCHAT_STATIC_DIR'] } : {}),
   });
   return { webSocket, runtime };
 });

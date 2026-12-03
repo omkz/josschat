@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { ApiConfig } from './infrastructure/config';
 import type { AppDatabase } from './infrastructure/database/client';
 import type { Logger } from './infrastructure/logger';
+import { serveStatic } from './infrastructure/staticFiles';
 import { createClientIpResolver } from './middleware/clientIp';
 import { originGuard, resolveAllowedOrigins } from './middleware/origin';
 import type { Auth } from './modules/auth/auth';
@@ -38,6 +39,8 @@ export interface AppDependencies {
   readonly moderation?: ModerationService;
   /** Admin_API state. `/api/admin/*` is mounted only with `auth`, `db` and this. */
   readonly admin?: AdminDependencies;
+  /** Built frontend directory. Without it no static files are served. */
+  readonly staticDir?: string;
 }
 
 export interface AdminDependencies {
@@ -54,9 +57,21 @@ export interface AdminDependencies {
  * Modules mount their routes here as later tasks add them. There are no debug
  * or unauthenticated development routes (R16.3).
  */
-export function createApp({ config, logger, auth, db, signaling, moderation, admin }: AppDependencies): Hono {
+export function createApp({
+  config,
+  logger,
+  auth,
+  db,
+  signaling,
+  moderation,
+  admin,
+  staticDir,
+}: AppDependencies): Hono {
   const app = new Hono();
   const allowedOrigins = resolveAllowedOrigins(config);
+
+  // Render health check: no dependencies, no Origin header, no authentication.
+  app.get('/healthz', (c) => c.body(null, 200));
 
   app.use('/api/*', originGuard(allowedOrigins));
 
@@ -95,6 +110,11 @@ export function createApp({ config, logger, auth, db, signaling, moderation, adm
         ...signaling,
       });
     }
+  }
+
+  // Last: `/api/*` and `/ws` always pass through to the routes above and the JSON 404.
+  if (staticDir !== undefined && staticDir.trim() !== '') {
+    app.use('*', serveStatic(staticDir));
   }
 
   app.notFound((c) => c.json({ error: 'not-found' }, 404));

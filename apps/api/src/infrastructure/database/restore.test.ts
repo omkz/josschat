@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -147,6 +147,59 @@ describe('db:restore', () => {
       expect(existsSync(lockFile())).toBe(false);
       expect(existsSync(`${dbFile}.restore.tmp`)).toBe(false);
       expect(backups()).toEqual([]);
+    });
+
+    describe('rejected sources (exit 1, nothing changed)', () => {
+      function expectRefused(source: string, message: string): void {
+        const before = readFileSync(dbFile);
+        const dirBefore = readdirSync(dir).sort();
+        expect(run([source, '--yes'], env(), sink())).toBe(EXIT_FAILURE);
+        expect(err.join('\n')).toContain(message);
+        expect(readFileSync(dbFile).equals(before)).toBe(true);
+        expect(readdirSync(dir).sort()).toEqual(dirBefore);
+        expect(backups()).toEqual([]);
+        expect(existsSync(lockFile())).toBe(false);
+      }
+
+      it('a symbolic link to a valid backup', () => {
+        makeDatabase(dbFile, 'live');
+        makeDatabase(join(dir, 'real.db'), 'backup');
+        symlinkSync(join(dir, 'real.db'), sourceFile);
+        expectRefused(sourceFile, 'symbolic link');
+      });
+
+      it('a directory', () => {
+        makeDatabase(dbFile, 'live');
+        mkdirSync(sourceFile);
+        expectRefused(sourceFile, 'not a regular file');
+      });
+
+      it.each(['', '-wal', '-shm'])('the live database file family (suffix "%s")', (suffix) => {
+        makeDatabase(dbFile, 'live');
+        if (suffix !== '') writeFileSync(`${dbFile}${suffix}`, 'x');
+        expectRefused(`${dbFile}${suffix}`, 'live database');
+      });
+
+      it('an empty file', () => {
+        makeDatabase(dbFile, 'live');
+        writeFileSync(sourceFile, '');
+        expectRefused(sourceFile, 'empty');
+      });
+
+      it('a database of unrelated tables with no applied migration', () => {
+        makeDatabase(dbFile, 'live');
+        const other = new Database(sourceFile);
+        other.exec('CREATE TABLE unrelated (id integer)');
+        other.close();
+        expectRefused(sourceFile, 'no applied migration');
+      });
+    });
+
+    it('accepts a valid backup and restores it', () => {
+      makeDatabase(dbFile, 'live');
+      makeDatabase(sourceFile, 'backup');
+      expect(run([sourceFile, '--yes'], env(), sink())).toBe(EXIT_OK);
+      expect(markers(dbFile)).toEqual(['backup']);
     });
 
     it('refuses a newer source, changes nothing and leaves no lock', () => {

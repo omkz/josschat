@@ -81,7 +81,7 @@ export function run(
     const targetExists = existsSync(base.databaseFile);
     const toolEnv = targetExists ? loadToolEnv(env, { needsBackupDir: true }) : base;
 
-    const info = validateRestoreSource(source, d.migrationsFolder);
+    const info = validateRestoreSource(source, d.migrationsFolder, base.databaseFile);
 
     if (!confirmed) {
       d.out(`Backup file: ${info.name}`);

@@ -166,6 +166,70 @@ describe('lockFile', () => {
     expect(readdirSync(holders).filter((n) => n.includes('.stale-'))).toEqual([]);
   });
 
+  it('refusal names base name, owner command, PID and host, contains no path, is not retried and deletes nothing', () => {
+    const owner = record({ pid: 424242, command: 'migrate', hostname: 'other-host.internal' });
+    writeRecord(gate, owner);
+    const before = readFileSync(gate, 'utf8');
+    let killCalls = 0;
+    const error = refusal(() =>
+      acquireShared(dbFile, 'api', {
+        kill: () => {
+          killCalls++;
+          throw Object.assign(new Error('unexpected'), { code: 'ESRCH' });
+        },
+      }),
+    );
+    expect(error.message).toContain('test.db.lock');
+    expect(error.message).toContain('migrate');
+    expect(error.message).toContain('424242');
+    expect(error.message).toContain('other-host.internal');
+    expect(error.message).not.toContain(dir);
+    expect(error.message).not.toContain(tmpdir());
+    expect(error.lockFileName).toBe('test.db.lock');
+    expect(killCalls).toBe(0); // other host: staleness is never probed, so nothing can be retried
+    expect(readFileSync(gate, 'utf8')).toBe(before);
+    expect(holderFiles()).toEqual([]); // the refused attempt removed its own marker only
+    expect(readdirSync(dir).sort()).toEqual(['test.db.lock', 'test.db.locks']);
+
+    // Exclusive refusal on a live same-host holder: one liveness probe, no second attempt, record kept.
+    rmSync(gate);
+    const liveRecord = record({ pid: process.pid, command: 'check' });
+    acquireShared(dbFile, 'check').release();
+    writeRecord(join(holders, 'check-1-aa.json'), liveRecord);
+    let probes = 0;
+    const exclusive = refusal(() =>
+      acquireExclusive(dbFile, 'restore', {
+        kill: () => {
+          probes++;
+        },
+      }),
+    );
+    expect(probes).toBe(1);
+    expect(exclusive.message).toContain('check-1-aa.json');
+    expect(exclusive.message).toContain(String(process.pid));
+    expect(exclusive.message).toContain(hostname());
+    expect(exclusive.message).not.toContain(dir);
+    expect(JSON.parse(readFileSync(join(holders, 'check-1-aa.json'), 'utf8'))).toEqual(liveRecord);
+    expect(existsSync(gate)).toBe(false);
+  });
+
+  it('keeps a live holder record that replaced a stale gate between inspect and takeover', () => {
+    writeRecord(gate, record({ pid: exitedPid(), command: 'migrate' }));
+    const live = record({ pid: process.pid, command: 'restore', startedAt: '2023-04-04T00:00:00.000Z' });
+    const error = refusal(() =>
+      acquireShared(dbFile, 'backup', {
+        kill: () => {
+          writeRecord(gate, live); // a live process takes over the gate after the stale inspection
+          throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        },
+      }),
+    );
+    expect(error.message).toContain('test.db.lock');
+    expect(JSON.parse(readFileSync(gate, 'utf8'))).toEqual(live);
+    expect(readdirSync(dir).filter((n) => n.includes('.stale-'))).toEqual([]);
+    expect(holderFiles()).toEqual([]);
+  });
+
   it('release is idempotent and removes only its own file', () => {
     const handle = acquireShared(dbFile, 'api');
     const path = join(holders, 'api.json');
