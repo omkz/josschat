@@ -98,7 +98,7 @@
   }
 
   td.control {
-    color: var(--color-accent);
+    color: var(--color-accent-text);
   }
 
   .note {

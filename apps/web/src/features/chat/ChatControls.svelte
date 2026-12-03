@@ -224,7 +224,7 @@
       'safety safety';
     align-items: center;
     gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-3) var(--space-3);
   }
 
   /* One row once the bar has room for every control (sized by the bar, not the viewport, so an open side panel counts). */
@@ -240,7 +240,7 @@
     }
 
     .primary-slot .primary {
-      min-width: 9rem;
+      min-width: 10rem;
     }
   }
 
@@ -255,7 +255,7 @@
     }
 
     .primary-slot .primary {
-      min-width: 11rem;
+      min-width: 12rem;
     }
   }
 
@@ -263,6 +263,16 @@
     display: flex;
     gap: var(--space-2);
     min-width: 0;
+  }
+
+  /* Secondary controls sit in quiet grouped trays so Start/Next stands apart. */
+  .media,
+  .safety {
+    align-items: center;
+    padding: var(--space-1);
+    background: rgb(255 255 255 / 0.03);
+    border: 1px solid rgb(139 92 246 / 0.12);
+    border-radius: 999px;
   }
 
   .media {
@@ -295,19 +305,27 @@
     background: rgb(255 255 255 / 0.04);
     border: 1px solid transparent;
     border-radius: 999px;
+    font-size: var(--font-size-sm);
     cursor: pointer;
     white-space: nowrap;
     transition:
       background-color 120ms ease,
-      border-color 120ms ease;
+      border-color 120ms ease,
+      filter 120ms ease;
   }
 
   button:hover:not([aria-disabled='true']) {
     background: rgb(255 255 255 / 0.08);
   }
 
+  /* Secondary: borderless inside the tray; pressed/expanded state keeps the accent border. */
   .bar button:not(.primary) {
-    border-color: var(--color-border);
+    border-color: transparent;
+  }
+
+  .bar button[aria-expanded='true'] {
+    border-color: var(--color-accent);
+    background: var(--color-selected);
   }
 
   button.icon {
@@ -333,23 +351,36 @@
   }
 
   button.primary {
-    padding-inline: var(--space-5);
-    background: var(--color-accent);
+    min-height: calc(var(--target-min) + var(--space-2));
+    padding-inline: var(--space-6);
+    background: var(--color-accent-fill);
     border: 1px solid var(--color-accent);
     color: var(--color-on-accent);
+    box-shadow: var(--glow-button);
+    font-size: var(--font-size-lg);
     font-weight: var(--font-weight-strong);
-    box-shadow: 0 0.25rem 1.25rem -0.4rem rgb(168 139 255 / 0.7);
+  }
+
+  button.primary:active:not([aria-disabled='true']) {
+    filter: brightness(0.95);
   }
 
   button.primary:hover:not([aria-disabled='true']) {
-    background: var(--color-accent);
+    background: var(--color-accent-fill);
     filter: brightness(1.08);
   }
 
   button[aria-disabled='true'] {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: not-allowed;
     box-shadow: none;
+  }
+
+  button.primary[aria-disabled='true'] {
+    background: var(--color-selected);
+    border-color: var(--color-border);
+    color: var(--color-text-muted);
+    opacity: 0.8;
   }
 
   button:focus-visible {
@@ -424,6 +455,9 @@
 
   .step button.primary {
     border-color: var(--color-accent);
+    min-height: var(--target-min);
+    font-size: var(--font-size-md);
+    padding-inline: var(--space-5);
   }
 
   .visually-hidden {

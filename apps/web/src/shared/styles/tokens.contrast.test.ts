@@ -60,10 +60,18 @@ function contrast(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** Approximates filter: brightness(k) on an opaque colour (per-channel multiply, clamped). */
+function brighten(c: Rgb, k: number): Rgb {
+  const m = (v: number): number => Math.min(255, Math.round(v * k));
+  return [m(c[0]), m(c[1]), m(c[2])];
+}
+
 const bg = opaque("color-bg");
 const surface = opaque("color-surface");
 const backdrop = opaque("color-preview-backdrop");
 const accent = opaque("color-accent");
+const accentText = opaque("color-accent-text");
+const accentFill = opaque("color-accent-fill");
 // --color-selected: selected effect option and hovered fallback button, over a panel.
 const selected = blend(parseColour(readToken("color-selected")), surface);
 // Brightest point of --glow-page, behind the header link and the landing page.
@@ -93,10 +101,11 @@ const TEXT_PAIRS: readonly Pair[] = [
   ["muted on selected", muted, selected],
   ["muted on glow peak", muted, glowPeak],
   ["muted on preview backdrop (placeholder)", muted, backdrop],
-  ["accent on bg (links)", accent, bg],
-  ["accent on glow peak (header link)", accent, glowPeak],
-  ["accent on surface (gesture hint control column)", accent, surface],
-  ["on-accent on accent (primary button, landing CTA)", onAccent, accent],
+  ["accent text on bg (links)", accentText, bg],
+  ["accent text on glow peak (header link)", accentText, glowPeak],
+  ["accent text on surface (gesture hint control column)", accentText, surface],
+  ["on-accent on accent fill (primary button)", onAccent, accentFill],
+  ["on-accent on accent fill, hover (brightness 1.08)", onAccent, brighten(accentFill, 1.08)],
   ["ok on surface", ok, surface],
   ["pending on surface", pending, surface],
   ["pending on bg (paused badge)", pending, bg],
@@ -110,8 +119,9 @@ const NON_TEXT_PAIRS: readonly Pair[] = [
   ["border on preview backdrop (preview frame)", border, backdrop],
   ["accent on surface (selected option, fallback buttons, status focus ring)", accent, surface],
   ["accent on selected", accent, selected],
-  ["accent on bg (landing CTA fill)", accent, bg],
-  ["accent on glow peak (landing CTA fill)", accent, glowPeak],
+  ["accent on bg (accent borders)", accent, bg],
+  ["accent on glow peak (accent borders)", accent, glowPeak],
+  ["accent fill on bg (primary button boundary)", accentFill, bg],
   ["muted tone on surface (status bar, dot)", muted, surface],
   ["ok tone on surface", ok, surface],
   ["pending tone on surface (notice border)", pending, surface],

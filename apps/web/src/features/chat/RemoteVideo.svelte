@@ -14,9 +14,11 @@
     connected: boolean;
     /** Placeholder text while there is no remote stream. */
     placeholder: string;
+    /** Chat state kind; styling only (empty-panel accent), never read by logic. */
+    state?: string;
   }
 
-  let { controller, connected, placeholder }: Props = $props();
+  let { controller, connected, placeholder, state: panelState = 'idle' }: Props = $props();
 
   let videoEl = $state<HTMLVideoElement | null>(null);
   let hasStream = $state(false);
@@ -87,7 +89,15 @@
   <!-- Unmirrored: shown as received (R10.6). Not muted, so the partner's audio plays. -->
   <video bind:this={videoEl} class:visible={hasStream} playsinline autoplay aria-hidden="true"></video>
   {#if !hasStream}
-    <p class="placeholder">{placeholder}</p>
+    <div class="empty" data-state={panelState}>
+      <span class="sigil" aria-hidden="true">
+        <svg viewBox="0 0 24 24" focusable="false">
+          <circle cx="12" cy="9" r="3.5" />
+          <path d="M5 20c.8-3.6 3.8-5.5 7-5.5s6.2 1.9 7 5.5" />
+        </svg>
+      </span>
+      <p class="placeholder">{placeholder}</p>
+    </div>
   {:else if playBlocked}
     <div class="overlay">
       <p id="tap-to-play-hint">{TAP_TO_PLAY_HINT}</p>
@@ -108,8 +118,9 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
-    background: var(--panel-bg);
+    background: radial-gradient(ellipse 70% 60% at 50% 40%, rgb(139 92 246 / 0.07), transparent 75%), var(--panel-bg);
     border: var(--panel-border);
+    box-shadow: var(--glow-preview);
     border-radius: var(--panel-radius);
     overflow: hidden;
     display: grid;
@@ -129,12 +140,77 @@
     visibility: visible;
   }
 
-  .placeholder {
+  .empty {
+    --tone: var(--color-accent);
     position: relative;
+    display: grid;
+    justify-items: center;
+    gap: var(--space-3);
     max-width: 22rem;
-    color: var(--color-text-muted);
     padding: var(--space-4);
+  }
+
+  .empty[data-state='connected'],
+  .empty[data-state='searching'],
+  .empty[data-state='connecting'],
+  .empty[data-state='reconnecting'] {
+    --tone: var(--color-accent);
+  }
+
+  .empty[data-state='error'],
+  .empty[data-state='replaced'] {
+    --tone: var(--color-error);
+  }
+
+  /* Faint spectral ring around a neutral silhouette; decorative only. */
+  .sigil {
+    display: grid;
+    place-items: center;
+    width: 4.5rem;
+    height: 4.5rem;
+    color: var(--tone);
+    border: 1px solid color-mix(in srgb, var(--tone) 40%, transparent);
+    border-radius: 50%;
+    background: radial-gradient(circle, color-mix(in srgb, var(--tone) 14%, transparent), transparent 70%);
+    box-shadow: 0 0 2rem -0.5rem color-mix(in srgb, var(--tone) 55%, transparent);
+  }
+
+  .empty[data-state='searching'] .sigil,
+  .empty[data-state='connecting'] .sigil,
+  .empty[data-state='reconnecting'] .sigil {
+    animation: halo 2s ease-in-out infinite;
+  }
+
+  @keyframes halo {
+    50% {
+      opacity: 0.55;
+      transform: scale(0.96);
+    }
+  }
+
+  /* Reduced_Motion: static ring. */
+  @media (prefers-reduced-motion: reduce) {
+    .sigil {
+      animation: none;
+    }
+  }
+
+  .sigil svg {
+    width: 2.25rem;
+    height: 2.25rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .placeholder {
+    color: var(--color-text);
+    font-size: var(--font-size-lg);
+    line-height: var(--line-height-tight);
     text-align: center;
+    text-wrap: balance;
   }
 
   .overlay {
@@ -168,9 +244,10 @@
   }
 
   button.primary {
-    background: var(--color-accent);
+    background: var(--color-accent-fill);
     border: 1px solid var(--color-accent);
     color: var(--color-on-accent);
+    box-shadow: var(--glow-button);
     font-weight: var(--font-weight-strong);
   }
 

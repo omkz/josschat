@@ -624,9 +624,10 @@
   }
 
   button.primary {
-    background: var(--color-accent);
+    background: var(--color-accent-fill);
     border-color: var(--color-accent);
     color: var(--color-on-accent);
+    box-shadow: var(--glow-button);
     font-weight: var(--font-weight-strong);
   }
 

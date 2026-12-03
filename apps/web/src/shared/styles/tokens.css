@@ -2,7 +2,8 @@
  * JossChat design tokens (Requirement 14.3).
  *
  * Modern dark theme with one restrained supernatural accent: a spectral
- * violet (--color-accent). The accent marks the primary action, the selected
+ * violet (--color-accent, with --color-accent-text for text and
+ * --color-accent-fill for button fills). The accent marks the primary action, the selected
  * Effect, links and the decorative glow, nothing else. Status colours
  * (ok, pending, error) carry meaning only and are always paired with text.
  *
@@ -13,31 +14,36 @@
  * blended over the stated background before computing.
  *
  *   Text
- *   --color-text     on --color-bg                 16.45:1
- *   --color-text     on --color-surface            15.32:1
- *   --color-text     on --color-selected (#27213a) 12.85:1
- *   --color-text     on --color-glow-peak (#1b172a) 14.59:1
- *   --color-text-muted on --color-bg               9.27:1
- *   --color-text-muted on --color-surface          8.64:1
- *   --color-text-muted on --color-selected         7.24:1
- *   --color-text-muted on --color-glow-peak        8.22:1
- *   --color-text-muted on #000 (preview backdrop)  9.89:1
- *   --color-accent   on --color-bg (links)         7.32:1
- *   --color-accent   on --color-surface            6.82:1
- *   --color-on-accent on --color-accent (primary)  7.07:1
- *   --color-ok       on --color-surface           11.64:1
- *   --color-pending  on --color-surface           10.81:1
- *   --color-pending  on --color-bg (paused badge) 11.61:1
- *   --color-error    on --color-surface            8.37:1
+ *   --color-text     on --color-bg                 17.27:1
+ *   --color-text     on --color-surface            15.51:1
+ *   --color-text     on --color-selected (#29233d) 13.63:1
+ *   --color-text     on --color-glow-peak (#1c182b) 15.73:1
+ *   --color-text-muted on --color-bg                8.99:1
+ *   --color-text-muted on --color-surface           8.08:1
+ *   --color-text-muted on --color-selected          7.10:1
+ *   --color-text-muted on --color-glow-peak         8.19:1
+ *   --color-text-muted on #000 (preview backdrop)   9.95:1
+ *   --color-accent-text on --color-bg (links)      10.28:1
+ *   --color-accent-text on --color-surface          9.24:1
+ *   --color-accent-text on --color-glow-peak        9.36:1
+ *   --color-on-accent on --color-accent-fill        5.33:1 (hover, brightness 1.08: 4.70:1)
+ *     White on --color-accent (#8b5cf6) is only 4.23:1 and #101014 on it is
+ *     4.48:1, so primary buttons use the slightly darker --color-accent-fill.
+ *   --color-ok       on --color-surface           10.82:1
+ *   --color-pending  on --color-surface           10.05:1
+ *   --color-pending  on --color-bg (paused badge) 11.19:1
+ *   --color-error    on --color-surface            7.78:1
  *
  *   Non-text (control boundaries, focus ring, indicators)
- *   --color-border   on --color-bg                  4.22:1
- *   --color-border   on --color-surface (incl. unchecked effect radio) 3.93:1
- *   --color-border   on --color-glow-peak           3.74:1
- *   --color-border   on #000 (preview frame)        4.50:1
- *   --color-accent   on --color-surface (selected)  6.82:1
- *   --color-accent   on --color-selected (checked effect radio)  5.72:1
- *   --focus-ring-color (= --color-text) on any background above >= 12.85:1
+ *   --color-border   on --color-bg                  4.16:1
+ *   --color-border   on --color-surface (incl. unchecked effect radio) 3.74:1
+ *   --color-border   on --color-glow-peak           3.79:1
+ *   --color-border   on #000 (preview frame)        4.60:1
+ *   --color-accent   on --color-bg                  4.48:1
+ *   --color-accent   on --color-surface (selected)  4.03:1
+ *   --color-accent   on --color-selected (checked effect radio)  3.54:1
+ *   --color-accent-fill on --color-bg               3.56:1
+ *   --focus-ring-color (= --color-text) on any background above >= 13.63:1
  *
  * --color-selected is --color-accent at 12% over --color-surface.
  * --color-glow-peak is --color-accent at 10% over --color-bg, the brightest
@@ -47,22 +53,25 @@
   color-scheme: dark;
 
   /* Colour */
-  --color-bg: #0b0a12;
-  --color-surface: #15131f;
-  --color-selected: rgb(168 139 255 / 0.12);
-  --color-text: #ece9f5;
-  --color-text-muted: #b4afc6;
-  --color-border: #77708f;
-  --color-accent: #a88bff;
-  --color-on-accent: #120c24;
+  --color-bg: #101014;
+  --color-surface: #1c1b24;
+  --color-selected: rgb(139 92 246 / 0.12);
+  --color-text: #f4f4f5;
+  --color-text-muted: #b4b0c4;
+  --color-border: #77738a;
+  --color-accent: #8b5cf6; /* Non-text only: borders, indicators, glow. */
+  --color-accent-text: #c4b5fd; /* Accent for text and links. */
+  --color-accent-fill: #7c45ee; /* Primary button fill, a slightly darker #8b5cf6 so white text passes AA. */
+  --color-on-accent: #ffffff;
   --color-ok: #6fe3b4;
   --color-pending: #e6c36a;
   --color-error: #ff8f8f;
   --color-preview-backdrop: #000;
 
   /* Restrained supernatural accent: a static, faint spectral glow. Decorative only. */
-  --glow-page: radial-gradient(ellipse 80% 50% at 50% 0%, rgb(168 139 255 / 0.1), transparent 70%);
-  --glow-preview: 0 0 0 1px rgb(168 139 255 / 0.12), 0 0.5rem 2.5rem -0.75rem rgb(168 139 255 / 0.35);
+  --glow-page: radial-gradient(ellipse 80% 50% at 50% 0%, rgb(139 92 246 / 0.1), transparent 70%);
+  --glow-preview: 0 0 0 1px rgb(139 92 246 / 0.16), 0 0.5rem 2.5rem -0.75rem rgb(139 92 246 / 0.45);
+  --glow-button: 0 0.25rem 1.5rem -0.35rem rgb(139 92 246 / 0.75);
 
   /* Spacing (4px base at the default 16px root size) */
   --space-1: 0.25rem;
@@ -108,7 +117,7 @@
   --header-height: 3.5rem;
   --stage-gap: var(--space-2);
   --panel-bg: var(--color-preview-backdrop);
-  --panel-border: 1px solid rgb(168 139 255 / 0.16);
+  --panel-border: 1px solid rgb(139 92 246 / 0.28);
   --panel-radius: var(--radius-lg);
   --control-bar-height: calc(var(--target-min) + 2 * var(--space-3));
 }

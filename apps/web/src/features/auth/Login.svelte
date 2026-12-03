@@ -174,8 +174,9 @@
     padding: var(--space-2) var(--space-4);
     border: none;
     border-radius: var(--radius-md);
-    background: var(--color-accent);
+    background: var(--color-accent-fill);
     color: var(--color-on-accent);
+    box-shadow: var(--glow-button);
     font-weight: var(--font-weight-strong);
     cursor: pointer;
     transition: opacity 150ms ease;

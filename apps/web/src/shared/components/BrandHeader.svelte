@@ -40,7 +40,7 @@
     border-radius: var(--radius-sm);
   }
   .accent {
-    color: var(--color-accent);
+    color: var(--color-accent-text);
   }
   .status {
     min-width: 0;

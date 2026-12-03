@@ -480,6 +480,7 @@
           controller={remoteSource}
           {connected}
           placeholder={guest ? GUEST_REMOTE_PLACEHOLDER : remotePlaceholder(ui.kind)}
+          state={ui.kind}
         />
       </div>
 
@@ -745,6 +746,7 @@
     gap: var(--stage-gap);
     padding-left: max(var(--space-2), env(safe-area-inset-left));
     padding-right: max(var(--space-2), env(safe-area-inset-right));
+    padding-bottom: var(--space-1);
   }
 
   .dock {
@@ -807,6 +809,7 @@
   .local {
     background: var(--panel-bg);
     border: var(--panel-border);
+    box-shadow: var(--glow-preview);
     border-radius: var(--panel-radius);
     overflow: hidden;
     display: grid;
@@ -841,6 +844,7 @@
     color: var(--color-text-muted);
     padding: var(--space-4);
     text-align: center;
+    text-wrap: balance;
   }
 
   .badge {
@@ -919,6 +923,7 @@
     align-items: center;
     gap: var(--space-2);
     color: var(--color-text);
+    font-size: var(--font-size-md);
     font-weight: var(--font-weight-strong);
   }
 
@@ -929,6 +934,13 @@
     border-radius: 50%;
     background: var(--tone);
     box-shadow: 0 0 0.5rem var(--tone);
+  }
+
+  .connection-line {
+    padding: var(--space-1) var(--space-3);
+    background: rgb(255 255 255 / 0.04);
+    border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent);
+    border-radius: 999px;
   }
 
   .connection[data-kind='searching'] .dot,
@@ -964,6 +976,7 @@
     overflow: hidden;
     max-width: 22rem;
     color: var(--color-text-muted);
+    font-size: var(--font-size-sm);
   }
 
   .connection-notice[data-tone='error'] {
@@ -1000,7 +1013,7 @@
     padding: 0 var(--space-2);
     border: 1px solid var(--color-accent);
     border-radius: 999px;
-    color: var(--color-accent);
+    color: var(--color-accent-text);
     font-size: 0.75rem;
     letter-spacing: 0.02em;
   }
@@ -1010,6 +1023,11 @@
     gap: var(--space-2);
     justify-items: start;
     min-width: 0;
+  }
+
+  .panel > .group + .group {
+    padding-top: var(--space-3);
+    border-top: 1px solid rgb(139 92 246 / 0.12);
   }
 
   .effects {
@@ -1064,7 +1082,7 @@
   }
 
   button[aria-checked='true'] {
-    border-color: var(--color-accent);
+    border-color: var(--color-accent-text);
     background: var(--color-selected);
   }
 
@@ -1085,11 +1103,12 @@
     place-items: center;
     width: var(--target-min);
     padding: 0;
-    background: rgb(255 255 255 / 0.04);
+    background: transparent;
+    border-color: transparent;
   }
 
   .toggle[aria-expanded='true'] {
-    border-color: var(--color-accent);
+    border-color: var(--color-accent-text);
     background: var(--color-selected);
   }
 

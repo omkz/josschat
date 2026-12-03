@@ -325,8 +325,9 @@
   }
   button[type='submit'] {
     border: none;
-    background: var(--color-accent);
+    background: var(--color-accent-fill);
     color: var(--color-on-accent);
+    box-shadow: var(--glow-button);
   }
   button:disabled {
     opacity: 0.55;
