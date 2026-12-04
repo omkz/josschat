@@ -3,6 +3,12 @@
 // parameters from the reference Fireball effect's constants and PRNG, once per flight.
 import { FIREBALL_RENDER, nextRandom } from '../../engines/render/effects/fireballVisual';
 
+/**
+ * Single size knob for the flight flame, relative to the original 4.5rem head. The component
+ * feeds it to CSS (`--flame-scale`) and to the ember/trail sizing so everything scales together.
+ */
+export const FLIGHT_FLAME_SCALE = 2;
+
 /** Fixed, small ember budget per flight (no per-frame spawning). */
 export const FLIGHT_EMBER_COUNT = 10;
 

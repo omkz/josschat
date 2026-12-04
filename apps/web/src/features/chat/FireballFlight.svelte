@@ -8,7 +8,9 @@
   import { onMount } from 'svelte';
   import { FIREBALL_RENDER } from '../../engines/render/effects/fireballVisual';
   import { FIREBALL_FLIGHT_MS } from '../../engines/rtc/interaction';
-  import { createFlameLook, createFlightLook, type FlightLook } from './fireballFlightLook';
+  import { FLIGHT_FLAME_RESOLUTION_PX, shouldUseFlightFlameGl } from '../../engines/render/flightFlame';
+  import { createFlameLook, createFlightLook, FLIGHT_FLAME_SCALE, type FlightLook } from './fireballFlightLook';
+  import { getSharedFlightFlameHub } from './sharedFlightFlame';
 
   interface Props {
     /** Outgoing travels Local_Panel -> Remote_Panel, incoming the reverse. */
@@ -40,11 +42,39 @@
     ` --flame-h: ${(flame.upExtent + flame.downExtent) * 50}%; --flame-top: ${-(flame.upExtent - 1) * 50}%;` +
     ` --s1: ${flame.stops[1]}%; --s2: ${flame.stops[2]}%; --glow-a: ${flame.glowAlpha * 100}%;` +
     ` --lick-fast: ${flame.lickFastMs}ms; --lick-slow: ${flame.lickSlowMs}ms; --flicker: ${flame.flickerMs}ms; --sway: ${flame.swayMs}ms;`;
+  // 'gl': the real Spell flame shader drawn on the shared WebGL surface and copied into this
+  // flight's canvas. 'css': the CSS approximation (reduced motion, no WebGL, context loss).
+  let flameMode = $state<'css' | 'gl'>('css');
+  let flameCanvas = $state<HTMLCanvasElement | null>(null);
   let geometry = $state<string | null>(null);
+
+  $effect(() => {
+    const canvas = flameCanvas;
+    if (canvas === null) return;
+    const ctx = canvas.getContext('2d');
+    if (ctx === null) {
+      flameMode = 'css';
+      return;
+    }
+    const handle = getSharedFlightFlameHub().attach({
+      phaseS: Math.random() * 100,
+      paint(source) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      },
+      unavailable() {
+        flameMode = 'css';
+      },
+    });
+    if (handle === null) flameMode = 'css';
+    return () => handle?.detach();
+  });
   // Computed once per flight; no per-frame work. Embers and trail are pure CSS animations.
   let look = $state<FlightLook | null>(null);
 
   onMount(() => {
+    const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (shouldUseFlightFlameGl(reducedMotion, typeof requestAnimationFrame === 'function')) flameMode = 'gl';
     const s = stage.getBoundingClientRect();
     const a = from.getBoundingClientRect();
     const b = to.getBoundingClientRect();
@@ -58,7 +88,8 @@
       toX,
       toY,
       FIREBALL_FLIGHT_MS,
-      Math.min(1.5, Math.max(0.6, Math.min(s.width, s.height) / FIREBALL_RENDER.REFERENCE_MIN_DIMENSION_PX)),
+      Math.min(1.5, Math.max(0.6, Math.min(s.width, s.height) / FIREBALL_RENDER.REFERENCE_MIN_DIMENSION_PX)) *
+        FLIGHT_FLAME_SCALE,
       (Math.random() * 0x7fffffff) | 0,
     );
     geometry =
@@ -73,7 +104,7 @@
     class="flight"
     data-direction={direction}
     aria-hidden="true"
-    style="{colors} {flameVars} {geometry} --flight-ms: {FIREBALL_FLIGHT_MS}ms; --glow-ms: {GLOW_MS}ms;"
+    style="{colors} {flameVars} {geometry} --flame-scale: {FLIGHT_FLAME_SCALE}; --flight-ms: {FIREBALL_FLIGHT_MS}ms; --glow-ms: {GLOW_MS}ms;"
   >
     {#if look !== null}
       <div class="trail" style="--angle: {look.angleDeg}deg; --len: {look.lengthPx}px;"></div>
@@ -86,9 +117,18 @@
     {/if}
     <div class="orb">
       <div class="head">
-        <div class="tongue t1"></div>
-        <div class="tongue t2"></div>
-        <div class="body"></div>
+        {#if flameMode === 'gl'}
+          <canvas
+            class="flame-gl"
+            bind:this={flameCanvas}
+            width={FLIGHT_FLAME_RESOLUTION_PX}
+            height={FLIGHT_FLAME_RESOLUTION_PX}
+          ></canvas>
+        {:else}
+          <div class="tongue t1"></div>
+          <div class="tongue t2"></div>
+          <div class="body"></div>
+        {/if}
         <div class="core"></div>
       </div>
     </div>
@@ -109,9 +149,10 @@
     position: absolute;
     left: 0;
     top: 0;
-    width: 4.5rem;
-    height: 4.5rem;
-    margin: -2.25rem 0 0 -2.25rem;
+    --head: calc(4.5rem * var(--flame-scale));
+    width: var(--head);
+    height: var(--head);
+    margin: calc(var(--head) / -2) 0 0 calc(var(--head) / -2);
     opacity: 0;
     will-change: transform, opacity;
     animation: travel var(--flight-ms) ease-in forwards;
@@ -121,6 +162,16 @@
   .head {
     position: absolute;
     inset: 0;
+  }
+  /* Real Spell flame shader output. The quad spans twice the head box so the flame body
+     (radius 0.52 of the quad half-width) matches the head size; the glow stays soft. */
+  .flame-gl {
+    position: absolute;
+    left: -50%;
+    top: -50%;
+    width: 200%;
+    height: 200%;
+    pointer-events: none;
   }
   /* Flame body, from the Spell shader: hot -> mid -> edge ramp, tongues biased upward
      (p.y * 0.62 up, p.y * 1.08 down), so the upper half is taller than the lower half. */
@@ -134,7 +185,7 @@
     background:
       radial-gradient(ellipse 50% 100% at 50% 100%, var(--hot) 0%, var(--mid) var(--s1), var(--edge) var(--s2), transparent 100%) 0 0 / 100% var(--up) no-repeat,
       radial-gradient(ellipse 50% 100% at 50% 0%, var(--hot) 0%, var(--mid) var(--s1), var(--edge) var(--s2), transparent 100%) 0 100% / 100% var(--down) no-repeat;
-    box-shadow: 0 0 2rem 0.4rem color-mix(in srgb, var(--mid) var(--glow-a), transparent);
+    box-shadow: 0 0 calc(2rem * var(--flame-scale)) calc(0.4rem * var(--flame-scale)) color-mix(in srgb, var(--mid) var(--glow-a), transparent);
     transform-origin: 50% 63%;
     animation:
       flicker var(--flicker) ease-in-out infinite alternate,
@@ -178,8 +229,8 @@
     border-radius: 50%;
     background: radial-gradient(circle, #fff 0%, var(--hot) 45%, transparent 100%);
     box-shadow:
-      0 0 0.6rem 0.25rem var(--hot),
-      0 0 1.6rem 0.8rem color-mix(in srgb, var(--mid) 60%, transparent);
+      0 0 calc(0.6rem * var(--flame-scale)) calc(0.25rem * var(--flame-scale)) var(--hot),
+      0 0 calc(1.6rem * var(--flame-scale)) calc(0.8rem * var(--flame-scale)) color-mix(in srgb, var(--mid) 60%, transparent);
     animation: pulse 260ms ease-in-out infinite alternate;
   }
 
@@ -188,8 +239,8 @@
     left: 0;
     top: 0;
     width: var(--len);
-    height: 2.2rem;
-    margin-top: -1.1rem;
+    height: calc(2.2rem * var(--flame-scale));
+    margin-top: calc(-1.1rem * var(--flame-scale));
     border-radius: 0 50% 50% 0 / 0 50% 50% 0;
     background: linear-gradient(
       to right,
@@ -215,7 +266,7 @@
     box-shadow: 0 0 calc(var(--size) * 2) var(--mid);
     opacity: 0;
     will-change: transform, opacity;
-    animation: ember var(--life) ease-out var(--delay) both;
+    animation: ember var(--life) ease-out var(--delay) forwards;
   }
 
   .glow {
