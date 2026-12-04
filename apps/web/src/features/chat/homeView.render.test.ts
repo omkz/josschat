@@ -197,11 +197,11 @@ describe('Home_Effect Gesture_Mode default', () => {
   const GESTURE_LOOP = { activeEffect: 'gesture' } as const;
   function expectGestureSelected(): void {
     openSettings();
-    const checked = document.querySelector<HTMLInputElement>('input[type="radio"]:checked');
-    expect(checked?.value).toBe('gesture');
-    // No combo or gesture instructions in Gesture_Mode (M3.2 R1.6).
+    // The Effects picker is gone from Home: no radios, and no gesture or combo instructions (M3.2 R1.6).
+    expect(document.querySelector('input[type="radio"]')).toBeNull();
     expect(document.querySelector('#gesture-hint-heading')).toBeNull();
   }
+
   it('starts in Gesture_Mode in Tester_Mode without selecting another effect', () => {
     const { lobby, createLobby } = setup(GESTURE_LOOP);
     expect(createLobby).toHaveBeenCalledWith(expect.objectContaining({ activeEffect: 'gesture' }));
@@ -217,6 +217,31 @@ describe('Home_Effect Gesture_Mode default', () => {
     expect(lobby.playground.retryTracking).not.toHaveBeenCalled();
   });
 });
+describe('Settings panel sections', () => {
+  function expectNoTestingSections(): void {
+    const panel = document.querySelector('#home-settings');
+    expect(panel).not.toBeNull();
+    const headings = [...(panel?.querySelectorAll('h2, h3') ?? [])].map((h) => h.textContent?.trim() ?? '');
+    expect(headings.some((h) => /effects/i.test(h))).toBe(false);
+    expect(headings.some((h) => /cross-screen/i.test(h))).toBe(false);
+    expect(findButton('Throw Fireball')).toBeUndefined();
+    expect(document.querySelector('[data-testid="throw-hint"]')).toBeNull();
+    expect(panel?.querySelector('[data-testid="gesture-tracking-switch"]')).not.toBeNull();
+  }
+
+  it('has no Effects or Cross-screen section in Tester_Mode and keeps Gesture tracking', () => {
+    setup();
+    openSettings();
+    expectNoTestingSections();
+  });
+
+  it('has no Effects or Cross-screen section in Guest_Mode and keeps Gesture tracking', () => {
+    setupGuest();
+    openSettings();
+    expectNoTestingSections();
+  });
+});
+
 describe('Gesture_Tracking_Setting', () => {
   function trackingSwitch(): HTMLButtonElement {
     const el = document.querySelector<HTMLButtonElement>('[data-testid="gesture-tracking-switch"]');

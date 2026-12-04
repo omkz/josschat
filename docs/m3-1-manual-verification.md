@@ -96,9 +96,13 @@ Not part of this run: Playwright end-to-end tests (`pnpm test:e2e`).
    described in that document. Never tunnel the API port.
 3. Record the commit hash (`git rev-parse --short HEAD`), the Chrome version
    (`chrome://version`) and the OS or device model in the first row you fill in.
-4. The Throw Fireball button is in the Secondary_Panel, below the
-   "Effects" section, in the "Cross-screen" block with the `testing` tag.
-   Tester_Mode only; guests do not see it.
+4. The Home Settings panel no longer has the "Effects" and "Cross-screen"
+   testing sections, so there is no Throw Fireball button on Home. Steps in
+   this document that say "press Throw Fireball" (M01 to M07) cannot be run
+   from the Home UI anymore. On Home, a throw comes only from the secret
+   gesture combo release (a local flight without a partner, a cross-screen
+   flight in a Match). The button remains on `/playground`. These steps
+   were not re-run after the removal.
 
 ## Procedure
 

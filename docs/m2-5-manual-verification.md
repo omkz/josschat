@@ -148,8 +148,10 @@ desktop profiles if no phone is available, and note that in the row).
 
 ### V07 Switching effects during a Match
 
-1. During a Match, open the Secondary_Panel, go to "Effects (testing)" and
-   switch None → Ghost → Spell → None.
+1. Not runnable on Home: the "Effects (testing)" picker was removed from the
+   Settings panel and Home always starts in Gesture_Mode. Run this check on
+   `/playground`, which still has the picker (no Match there), or skip it.
+   Original step: switch None → Ghost → Spell → None.
 2. Expected: the local preview and the remote side both show the selected
    effect after a short delay; the call does not drop or renegotiate (no
    freeze longer than about a second, the Connection_Status stays matched).

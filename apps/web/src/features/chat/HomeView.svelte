@@ -25,16 +25,7 @@
   import { describeCameraStatus } from '../playground/cameraStatus';
   import { describeCaptureStatus, LOOP_ERROR_MESSAGE } from '../playground/captureStatus';
   import { describeRenderError, RENDER_RETRY_LABEL } from '../playground/announcer';
-  import { HOME_DEFAULT_EFFECT, HOME_EFFECT_IDS, type ActiveEffectId } from '../playground/effects';
-  import EffectPicker from '../playground/EffectPicker.svelte';
-  import FallbackControls from '../playground/FallbackControls.svelte';
-  import GestureHint from '../playground/GestureHint.svelte';
-  import {
-    describeEffectStates,
-    describeFallbackControls,
-    type FallbackControlId,
-    type RenderAvailability,
-  } from '../playground/fallbackAvailability';
+  import { HOME_DEFAULT_EFFECT, type ActiveEffectId } from '../playground/effects';
   import type { OrchestratorSnapshot } from '../playground/orchestrator';
   import { bindPageLifecycle } from '../playground/playgroundSession';
   import { defaultGestureTracking } from '../playground/trackingPreference';
@@ -43,8 +34,6 @@
     describeMic,
     describeMicError,
     describeOutgoingVideo,
-    describeThrowHint,
-    isThrowAvailable,
     formatElapsed,
     GESTURE_TRACKING_LABEL,
     GESTURE_TRACKING_UNAVAILABLE,
@@ -54,7 +43,6 @@
     remotePlaceholder,
     SIGN_OUT_FAILED,
     SIGNED_OUT_MESSAGE,
-    THROW_FIREBALL_LABEL,
   } from './chatText';
   import FireballFlight from './FireballFlight.svelte';
   import {
@@ -258,9 +246,6 @@
   const videoLine = $derived(describeOutgoingVideo(ui.media));
   const micError = $derived(describeMicError(ui.media));
   const canRetryMic = $derived(ui.media.active && micError !== null);
-  const effectActive = $derived(loop.activeEffect !== 'none');
-  const throwHint = $derived(describeThrowHint(ui.kind, ui.interaction));
-  const throwAvailable = $derived(isThrowAvailable(ui.kind, ui.interaction));
   // M3.2 R7.5: model load failure or a tracking tick failure. Chat, video and the Throw_Button do not depend on it.
   const trackingUnavailable = $derived(loop.models === 'error' || loop.error?.component === 'tracking');
 
@@ -268,16 +253,6 @@
     trackingEnabled = !trackingEnabled;
     lobby.playground.setTrackingEnabled(trackingEnabled);
   }
-
-  /** Ignored while aria-disabled; the Home_Effect is left unchanged (M3.1 R3.3, R3.6). */
-  function throwFireball(): void {
-    if (!throwAvailable) return;
-    if (ui.kind === 'connected') lobby.controller?.throwFireball();
-    else lobby.controller?.throwFireballLocal();
-  }
-  const renderAvailability = $derived<RenderAvailability>(
-    renderRecovering ? 'recovering' : renderError !== null ? 'failed' : 'ok',
-  );
 
   let disposed = false;
   function disposeLobby(): void {
@@ -379,15 +354,6 @@
     canvasGeneration += 1;
     await tick();
     lobby.playground.retryRender();
-  }
-
-  /** Same selection path as the Playground; the outgoing track keeps its sender, so nothing renegotiates. */
-  function selectEffect(effect: ActiveEffectId): void {
-    lobby.playground.selectEffect(effect);
-  }
-
-  function activateFallback(id: FallbackControlId): void {
-    lobby.playground.dispatchFallback(id);
   }
 
   function handleRevoked(): void {
@@ -667,38 +633,6 @@
             <p class="hint alert" id="tracking-unavailable" data-testid="tracking-unavailable">
               {GESTURE_TRACKING_UNAVAILABLE}
             </p>
-          {/if}
-        </section>
-
-        <section class="group effects" aria-labelledby="effects-heading">
-          <h3 id="effects-heading">Effects <span class="tag">testing</span></h3>
-          <EffectPicker ids={HOME_EFFECT_IDS} activeEffect={loop.activeEffect} onselect={selectEffect} />
-          {#if effectActive}
-            <!-- Gesture_Mode shows no gesture or combo instructions (M3.2 R1.6). -->
-            {#if loop.activeEffect !== 'gesture'}
-              <GestureHint effect={loop.activeEffect} />
-            {/if}
-            <FallbackControls
-              controls={describeFallbackControls(loop.fallback, cameraState, loop.phase, renderAvailability)}
-              stateLine={describeEffectStates(loop.activeEffect, loop.effectStates)}
-              onactivate={activateFallback}
-            />
-          {/if}
-
-          <!-- Tester-only Cross-screen block (M3.1 R3.1 to R3.3, R7.2). Stays in the tab order when unavailable. -->
-          {#if !guest}
-            <section class="group" aria-labelledby="cross-screen-heading">
-              <h3 id="cross-screen-heading">Cross-screen <span class="tag">testing</span></h3>
-              <button
-                type="button"
-                aria-disabled={!throwAvailable}
-                aria-describedby="throw-hint"
-                onclick={throwFireball}
-              >
-                {THROW_FIREBALL_LABEL}
-              </button>
-              <p class="hint" id="throw-hint" data-testid="throw-hint">{throwHint ?? ''}</p>
-            </section>
           {/if}
         </section>
       </section>
@@ -1011,16 +945,6 @@
     text-transform: uppercase;
   }
 
-  .tag {
-    margin-left: var(--space-1);
-    padding: 0 var(--space-2);
-    border: 1px solid var(--color-accent);
-    border-radius: 999px;
-    color: var(--color-accent-text);
-    font-size: 0.75rem;
-    letter-spacing: 0.02em;
-  }
-
   .group {
     display: grid;
     gap: var(--space-2);
@@ -1033,9 +957,6 @@
     border-top: 1px solid rgb(139 92 246 / 0.12);
   }
 
-  .effects {
-    justify-items: stretch;
-  }
 
   .account {
     display: flex;
