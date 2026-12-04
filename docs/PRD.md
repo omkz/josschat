@@ -1,10 +1,10 @@
 # JossChat — Product Requirements Document
 
-Status: v0.3 · 28 November 2026
+Status: v0.4 · 4 December 2026
 
 ## Product
 
-JossChat is a browser-based random video chat for adults. The webcam becomes an interaction surface: face transformations and hand-controlled spells break the ice without controllers. Built in Indonesia for a global audience. Tagline: "Don't just chat. Interact."
+JossChat is a browser-based interactive random video chat for adults, built in Indonesia for a global audience. The webcam becomes an interaction surface: face transformations and hand-controlled spells break the ice without controllers. The long-term vision is a social entertainment platform where people can meet, interact, play, and build lasting connections. Tagline: "Meet. Interact. Play."
 
 JossChat is a commercial product. The differentiator is the combination of random video chat, computer vision and a shared virtual interaction space, not a set of filters. No claim of being first in market.
 
@@ -42,10 +42,12 @@ Nothing is built as a temporary shortcut to be rewritten later.
 | Priority | Deliverable | Notes |
 |---|---|---|
 | P1 | Google OAuth | Normal accounts. Google login is not proof of age or gender. |
-| P1 | Spell Duel | Optional mutually accepted game on the chat screen with round score and reset. |
-| P2 | Free / Plus | Free: random chat and core effects. Plus: country and gender preferences, extra effects. Preferences apply only when enough users exist; no promise of instant matching. Gender is self-declared and not verified; needs a privacy and safety review before launch. |
+| P1 | Shared AR and face effects | Expand the effect collection after validating the core interactions. |
+| P1 | Spell Duel and mini-games | Optional mutually accepted games on the chat screen; start with Spell Duel, with round score and reset. |
+| P2 | Social connections | Profiles, following, friends, and direct messaging. Design consent, blocking, report handling and abuse prevention before rollout. |
+| P2 | Free / Plus | Free: random chat and core effects. Plus: country, gender and interest preferences, extra effects. Preferences apply only when enough users exist; no promise of instant matching. Gender is self-declared and not verified; needs a privacy and safety review before launch. |
 | P2 | PayPal | Subscription flow (not one-time Orders), server-verified entitlements, authenticated idempotent webhooks. Sandbox first. No live payments before provider approval and safety requirements are met. |
-| P2 | Admin dashboard | Report queue, bans, feature flags. Until it exists, bans and reports are database rows managed by script. |
+| P2 | Moderation improvements | Build on the existing closed-beta admin dashboard, tester management and report handling. Public launch requires a separate trust and safety review. |
 
 Not planned: private rooms, marketplace, virtual currency, ads, native apps, custom ML, microservices.
 
@@ -72,11 +74,11 @@ Not planned: private rooms, marketplace, virtual currency, ads, native apps, cus
 
 ## UI direction
 
-English. Mobile-first, modern dark with restrained supernatural accents, color tokens for later themes. Design for video readability. Reduced-motion support and accessible controls. Views: landing, login, combined lobby/chat, settings; pricing and admin come later. Always show camera and mic status, connection status, effect picker, gesture hint, Start/Next/Stop, report/block. No public access-code field. Do not copy competitor assets or design.
+English. Mobile-first, modern dark with restrained supernatural accents, color tokens for later themes. Design for video readability. Reduced-motion support and accessible controls. Views: landing, login, combined lobby/chat, settings and restricted admin; pricing comes later. Always show camera and mic status, connection status, effect picker, gesture hint, Start/Next/Stop, report/block. No public access-code field. Do not copy competitor assets or design.
 
 ## Commercial model (hypotheses, not validated)
 
-Free and Plus (illustrative $4.99/month). AR interaction attracts users; matchmaking preferences and extra effects are monetization experiments. No pay-to-win, no ads, no marketplace in the initial product. Roadmap items stay in the product plan and are built after the core is stable.
+Free and Plus (illustrative $4.99/month). Shared AR and optional games are engagement hypotheses; premium subscriptions, matchmaking preferences and exclusive AR effects are monetization experiments. No pay-to-win, no ads, no marketplace in the initial product. Roadmap items stay in the product plan and are built after the core is stable.
 
 ## Technical goals
 
@@ -84,7 +86,7 @@ Free and Plus (illustrative $4.99/month). AR interaction attracts users; matchma
 - Targets (measure, never claim unmeasured results): 480p camera, 30 FPS render, tracking at 15 Hz minimum and 30 Hz hand tracking where the device allows. Adaptive degradation order: tracking cadence, then render resolution, then effect quality.
 - Run only the tracking models the active effect needs. Face and hand run together if an effect requires both.
 - Start MediaPipe on the main thread, record timings, then run a Web Worker compatibility spike. Move to a worker only if measurements justify it. Self-host the WASM and model files.
-- Single repository. Development on local Node.js. The production hosting provider is undecided and requires persistent storage. Keep provider-specific code out of core logic.
+- Single repository. Development on local Node.js. The closed beta is deployed on Render with persistent storage. Keep provider-specific code out of core logic.
 - Connectivity: P2P + STUN for local development. TURN fallback is required for connections across networks; it is configured and controlled by the backend with short-lived credentials. If the user requests privacy mode (relay only) and relay is unavailable, fail with a clear message; never silently expose peer IP addresses.
 - Browser support: desktop Chrome and Android Chrome are primary. iOS Safari is best-effort until verified. Camera access requires HTTPS outside localhost. Mobile testing uses an HTTPS tunnel to the web dev server only; do not expose the API or other sensitive dev endpoints, and restrict allowed hosts.
 - Collect aggregate timing and connection metrics only. Never log raw media, credentials, landmarks or unnecessary IP addresses. No video recording and no automatic screenshots.
