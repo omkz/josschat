@@ -642,3 +642,34 @@ setting.
 | Reduced_Motion | Android Chrome | not recorded | not recorded | not recorded | not verified | |
 | High | iOS Safari (best-effort) | not recorded | not recorded | not recorded | not verified | |
 | Reduced_Motion | iOS Safari (best-effort) | not recorded | not recorded | not recorded | not verified | |
+
+## Playground cross-screen Fireball and Gesture mode (local demo)
+
+The Playground at `/playground` now has two panels showing the same local
+camera stream, a **Gesture mode** switch (secret combo and Ghost toggle, as on
+Home) and a **Cross-screen** section with **Throw Fireball** and **Receive
+Fireball**. Everything is local: no network, DataChannel, auth or matchmaking.
+It uses a local flight flow (`features/playground/localThrow.ts`), not the
+M3.1 `InteractionSession`, because that session needs an `RTCDataChannel`.
+
+Not verified in a browser or on a device by the task that added it. Only
+jsdom unit and component tests ran. Check by hand in desktop Chrome and
+Android Chrome:
+
+1. Start the camera. The second panel shows the same picture (unmirrored) and
+   the browser asks for the camera once.
+2. Press **Throw Fireball** without a camera and with one. The flame flies from
+   the left/top panel to the second panel, then the button is enabled again.
+3. Press **Receive Fireball**. The flame flies from the second panel back.
+4. Turn **Gesture mode** on, run the combo, and confirm the flight replaces the
+   in-canvas projectile. Turn it off and confirm Ghost/Spell still work.
+5. With reduced motion enabled in the OS, confirm flights show the CSS glow
+   without the WebGL flame, and tab/screen-reader checks (focus ring, status
+   announcements) work.
+6. Portrait and landscape layouts: both panels visible, flights land on the
+   second panel, no horizontal scroll.
+7. Stop the camera, reload and leave the page mid-flight: nothing stays
+   running, and the second panel returns to its placeholder.
+
+The flame shader on real WebGL, real hand-tracking combo release, layout on
+real devices and DevTools network inspection were not checked.

@@ -16,9 +16,11 @@
     placeholder: string;
     /** Chat state kind; styling only (empty-panel accent), never read by logic. */
     state?: string;
+    /** Accessible name of the panel; defaults to the partner's video. */
+    label?: string;
   }
 
-  let { controller, connected, placeholder, state: panelState = 'idle' }: Props = $props();
+  let { controller, connected, placeholder, state: panelState = 'idle', label = "Partner's video" }: Props = $props();
 
   let videoEl = $state<HTMLVideoElement | null>(null);
   let hasStream = $state(false);
@@ -85,7 +87,7 @@
   });
 </script>
 
-<section class="remote" aria-label="Partner's video" data-testid="remote-video">
+<section class="remote" aria-label={label} data-testid="remote-video">
   <!-- Unmirrored: shown as received (R10.6). Not muted, so the partner's audio plays. -->
   <video bind:this={videoEl} class:visible={hasStream} playsinline autoplay aria-hidden="true"></video>
   {#if !hasStream}

@@ -32,6 +32,21 @@
     type RenderAvailability,
   } from './fallbackAvailability';
   import { bindPageLifecycle, type PlaygroundSession } from './playgroundSession';
+  import { IDLE_INTERACTION } from '../../engines/rtc/chatController';
+  import { isThrowAvailable, THROW_FIREBALL_LABEL } from '../chat/chatText';
+  import FireballFlight from '../chat/FireballFlight.svelte';
+  import RemoteVideo from '../chat/RemoteVideo.svelte';
+  import { createLocalStreamSource } from './localStreamSource';
+  import { createLocalThrow, type LocalThrowState } from './localThrow';
+  import {
+    GESTURE_MODE_LABEL,
+    PARTNER_PANEL_LABEL,
+    PARTNER_PANEL_PLACEHOLDER,
+    RECEIVE_FIREBALL_LABEL,
+    THROW_ANNOUNCEMENT,
+    THROW_HINT,
+    RECEIVE_ANNOUNCEMENT,
+  } from './crossScreenText';
   import DiagnosticsPanel from './diagnostics/DiagnosticsPanel.svelte';
   import DiagnosticsExportButton from './diagnostics/DiagnosticsExportButton.svelte';
   import QualitySelector from './diagnostics/QualitySelector.svelte';
@@ -50,6 +65,8 @@
   function createSession(activeEffect: ActiveEffectId): PlaygroundSession {
     return createBrowserPlaygroundSession({
       activeEffect,
+      // Gesture_Mode combo release flies the Fireball to the second panel (local only, no network).
+      combo: localThrow.combo,
       label: 'Playground',
       onVisualsError: () => {
         renderError = 'renderer-init-failed';
@@ -74,6 +91,13 @@
     }).session;
   }
 
+  // Local-only cross-screen flights (no partner, no DataChannel). Plain object; only the flight ids are reactive.
+  let flights = $state.raw<LocalThrowState>({ outgoing: null, incoming: null });
+  const localThrow = createLocalThrow((next) => {
+    flights = next;
+  });
+  // The second panel shows the camera stream the Local_Panel already uses; no second getUserMedia request.
+  const partnerSource = createLocalStreamSource();
   // Plain variable: replaced only when the page returns from the back/forward cache.
   let session = createSession(DEFAULT_ACTIVE_EFFECT);
 
@@ -88,12 +112,20 @@
   let canvasGeneration = $state(0);
   let videoEl = $state<HTMLVideoElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
+  // Cross_Screen_Animation anchors: layout boxes only, never media.
+  let stageEl = $state<HTMLElement | null>(null);
+  let localCellEl = $state<HTMLElement | null>(null);
+  let partnerCellEl = $state<HTMLElement | null>(null);
+  let throwAnnouncement = $state('');
+  let lastNonGestureEffect: ActiveEffectId = DEFAULT_ACTIVE_EFFECT;
   let controlsEl = $state<HTMLElement | null>(null);
   let statusEl = $state<HTMLElement | null>(null);
 
   const status = $derived(
     describeCaptureStatus(describeCameraStatus(cameraState, cameraError), cameraState, loop.phase),
   );
+  const gestureMode = $derived(loop.activeEffect === 'gesture');
+  const throwAvailable = $derived(isThrowAvailable('idle', { ...IDLE_INTERACTION, outgoing: flights.outgoing }));
   const trackingLine = $derived(describeTracking(loop));
   const compositeVisible = $derived(
     cameraState === 'active' &&
@@ -170,9 +202,13 @@
       // leave releases everything; a back/forward-cache restore builds a
       // fresh, idle session with the same Active_Effect.
       const unbindPage = bindPageLifecycle(window, {
-        onLeave: () => session.dispose(),
+        onLeave: () => {
+          localThrow.reset();
+          session.dispose();
+        },
         onRestore: () => {
           const effect = session.getSnapshot().activeEffect;
+          localThrow.reset();
           session.dispose();
           session = createSession(effect);
           session.connect();
@@ -180,6 +216,7 @@
       });
       return () => {
         unbindPage();
+        localThrow.dispose();
         session.dispose();
       };
     }),
@@ -191,6 +228,33 @@
     untrack(() => session.attachVideo(video));
   });
 
+  // Mirrors the camera stream into the second panel; cleared when the camera stops.
+  $effect(() => {
+    const video = videoEl;
+    const active = cameraState === 'active';
+    untrack(() => partnerSource.set(active && video ? ((video.srcObject as MediaStream | null) ?? null) : null));
+  });
+  function announceThrow(text: string): void {
+    throwAnnouncement = '';
+    void tick().then(() => (throwAnnouncement = text));
+  }
+  /** Ignored while aria-disabled, as on Home. */
+  function throwFireball(): void {
+    if (throwAvailable && localThrow.throwFireball()) announceThrow(THROW_ANNOUNCEMENT);
+  }
+  /** Simulates a partner's throw landing on this screen. */
+  function receiveFireball(): void {
+    if (flights.incoming === null && localThrow.receiveFireball()) announceThrow(RECEIVE_ANNOUNCEMENT);
+  }
+  /** Gesture_Mode (secret combo and Ghost toggle) on or off; off returns to the previous effect. */
+  function toggleGestureMode(): void {
+    if (gestureMode) {
+      session.selectEffect(lastNonGestureEffect);
+      return;
+    }
+    lastNonGestureEffect = loop.activeEffect;
+    session.selectEffect('gesture');
+  }
   /** Clicking a control can remove it; keep keyboard focus inside the panel. */
   async function keepFocus(): Promise<void> {
     await tick();
@@ -259,7 +323,8 @@
     <a href={VIEW_PATHS.home}>Back to start</a>
   </header>
 
-  <section class="preview" aria-label="Camera preview">
+  <div class="stage" bind:this={stageEl}>
+  <section class="preview" aria-label="Camera preview" bind:this={localCellEl}>
     <!-- Composite_Canvas, drawn unmirrored; mirrored and scaled through CSS only (Requirements 3.1, 3.5, 3.8). -->
     {#key canvasGeneration}
       <canvas
@@ -277,6 +342,26 @@
       <p class="badge">Paused</p>
     {/if}
   </section>
+  <div class="partner-cell" bind:this={partnerCellEl}>
+    <RemoteVideo
+      controller={partnerSource}
+      connected={false}
+      placeholder={PARTNER_PANEL_PLACEHOLDER}
+      label={PARTNER_PANEL_LABEL}
+    />
+  </div>
+  <!-- Cross_Screen_Animation: above the stage, outside the Composite_Canvas; each flight id mounts a new instance. -->
+  {#key flights.outgoing}
+    {#if flights.outgoing !== null && stageEl !== null && localCellEl !== null && partnerCellEl !== null}
+      <FireballFlight direction="outgoing" from={localCellEl} to={partnerCellEl} stage={stageEl} />
+    {/if}
+  {/key}
+  {#key flights.incoming}
+    {#if flights.incoming !== null && stageEl !== null && localCellEl !== null && partnerCellEl !== null}
+      <FireballFlight direction="incoming" from={partnerCellEl} to={localCellEl} stage={stageEl} />
+    {/if}
+  {/key}
+  </div>
 
   <!-- Control panel: stacked below the Preview under 1024px, beside it from 1024px (Requirements 14.1, 14.2). -->
   <div class="sidebar">
@@ -285,7 +370,43 @@
       <EffectPicker activeEffect={loop.activeEffect} onselect={selectEffect} />
     </section>
 
-    <GestureHint effect={loop.activeEffect} />
+    <section class="panel" aria-labelledby="gesture-mode-heading">
+      <h2 id="gesture-mode-heading">Gestures</h2>
+      <!-- Gesture_Mode shows no combo instructions: the combo is a secret (M3.2 R1.6). -->
+      <button
+        type="button"
+        class="switch"
+        role="switch"
+        aria-checked={gestureMode}
+        data-testid="gesture-mode-switch"
+        onclick={toggleGestureMode}
+      >
+        {GESTURE_MODE_LABEL}<span aria-hidden="true">: {gestureMode ? 'on' : 'off'}</span>
+      </button>
+    </section>
+    {#if !gestureMode}
+      <GestureHint effect={loop.activeEffect} />
+    {/if}
+    <section class="panel" aria-labelledby="cross-screen-heading">
+      <h2 id="cross-screen-heading">Cross-screen</h2>
+      <div class="controls">
+        <button type="button" aria-disabled={!throwAvailable} aria-describedby="throw-hint" onclick={throwFireball}>
+          {THROW_FIREBALL_LABEL}
+        </button>
+        <button
+          type="button"
+          aria-disabled={flights.incoming !== null}
+          aria-describedby="throw-hint"
+          onclick={receiveFireball}
+        >
+          {RECEIVE_FIREBALL_LABEL}
+        </button>
+      </div>
+      <p class="hint" id="throw-hint" data-testid="throw-hint">{THROW_HINT}</p>
+      <p class="visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-testid="throw-announcer">
+        {throwAnnouncement}
+      </p>
+    </section>
 
     <FallbackControls controls={fallbackControls} stateLine={effectStateLine} onactivate={activateFallback} />
 
@@ -451,12 +572,23 @@
     min-height: var(--target-min);
   }
 
-  .preview {
+  .stage {
     grid-area: preview;
-    justify-self: center;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-content: start;
+    gap: var(--stage-gap);
+  }
+  /* Two 4:3 panels stacked: each is capped so both fit the viewport height. */
+  .preview,
+  .partner-cell {
     position: relative;
     aspect-ratio: 4 / 3;
-    width: min(100%, calc(var(--pg-preview-max-h) * 4 / 3));
+    width: min(100%, calc((var(--pg-preview-max-h) - var(--stage-gap)) / 2 * 4 / 3));
+  }
+  .preview {
     background: var(--color-preview-backdrop);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
@@ -465,7 +597,16 @@
     display: grid;
     place-items: center;
   }
-
+  /* Landscape: panels side by side, Local_Panel left. */
+  @media (min-aspect-ratio: 1/1) {
+    .stage {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .preview,
+    .partner-cell {
+      width: min(100%, calc(var(--pg-preview-max-h) * 4 / 3));
+    }
+  }
   .sidebar {
     grid-area: sidebar;
     display: grid;
@@ -485,7 +626,7 @@
         'preview sidebar';
     }
 
-    .preview {
+    .stage {
       position: sticky;
       top: var(--pg-pad);
       align-self: start;
@@ -589,6 +730,18 @@
     margin-top: var(--space-1);
   }
 
+  .hint {
+    color: var(--color-text-muted);
+    font-size: var(--font-size-sm);
+  }
+  button[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  button[aria-checked='true'] {
+    border-color: var(--color-accent-text);
+    background: var(--color-selected);
+  }
   .notice {
     display: flex;
     flex-wrap: wrap;
