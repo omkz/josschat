@@ -6,7 +6,6 @@
 -->
 <script lang="ts">
   import BrandHeader from '../../shared/components/BrandHeader.svelte';
-  import { VIEW_PATHS } from '../../view';
   import type { AuthClient, SignInResult } from './authClient';
 
   let {
@@ -98,8 +97,6 @@
         {pending ? 'Signing in…' : 'Sign in'}
       </button>
     </form>
-
-    <a href={VIEW_PATHS.playground}>Try the playground without signing in</a>
   </main>
 </div>
 

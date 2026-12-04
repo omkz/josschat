@@ -79,7 +79,9 @@ describe('Login_View', () => {
       expect(text).not.toContain(phrase);
     }
     const hrefs = [...document.querySelectorAll('a')].map((a) => a.getAttribute('href'));
-    expect(hrefs).toEqual(['/', '/playground']);
+    expect(hrefs).toEqual(['/']);
+    expect(hrefs).not.toContain('/playground');
+    expect(text).not.toContain('try the playground');
   });
 
   it('sends the credentials and navigates on success', async () => {

@@ -33,7 +33,8 @@ Rules for this record:
    `pnpm dev` at the repository root.
 2. Open <http://localhost:5173/> in desktop Chrome. Camera access works on
    `localhost` without HTTPS.
-3. Select **Open the playground**. The playground lives at `/playground`.
+3. Open the playground directly at <http://localhost:5173/playground>. It has
+   no navigation link; enter the `/playground` URL in the address bar.
 4. Record the Chrome version from `chrome://version` and the OS version.
 
 ### Android Chrome
@@ -41,7 +42,8 @@ Rules for this record:
 1. Make the web dev server reachable from the phone over HTTPS as described in
    the README section "Mobile testing over HTTPS". Camera access needs HTTPS
    outside `localhost`.
-2. Open the HTTPS address in Android Chrome and select **Open the playground**.
+2. Open the HTTPS address followed by `/playground` in Android Chrome (the
+   playground has no navigation link).
 3. Record the device model, Android version and the Chrome version from
    `chrome://version`.
 4. For checks that need DevTools (request blocking, console), connect the
