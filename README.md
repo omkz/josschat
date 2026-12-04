@@ -1,6 +1,16 @@
 # JossChat
 
-Interactive random video chat web app with shared AR effects. Product requirements live in [`docs/PRD.md`](docs/PRD.md); Kiro steering and specs live in [`.kiro/`](.kiro/).
+**Meet. Interact. Play.**
+
+JossChat is an interactive random video chat web app for adults. Shared AR turns the webcam into a playful interaction surface: transform into a ghost or discover a secret hand-gesture combination to throw a Fireball across the screen to a chat partner.
+
+- [Live closed beta](https://josschat.onrender.com/) — random video and audio chat with pre-created tester accounts, shared AR, relay-only Privacy Mode, blocking, reporting and admin moderation.
+- [AR playground](https://josschat.onrender.com/playground) — explore the effects without an account.
+- [Product requirements](docs/PRD.md) and [Kiro specs and steering](.kiro/).
+
+## Product roadmap
+
+The long-term vision is a social entertainment platform where people can meet, interact, play, and build lasting connections. Future work includes more shared AR and face filters, optional multiplayer mini-games, profiles, following, friends, direct messaging, and matchmaking preferences. Premium subscriptions and exclusive AR effects are monetization hypotheses. These are roadmap items, not current features. Public launch and payments require separate safety and provider reviews.
 
 The repository is a pnpm workspace with three packages:
 
