@@ -141,7 +141,7 @@ pnpm --filter @josschat/api testers revoke-sessions <email>
 
 **Third-party notices**
 
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) at the repository root lists the third-party licenses. The web build serves the same file at `/THIRD_PARTY_NOTICES.txt`. No license for JossChat itself is selected. Upstream has not published third-party notices for the MediaPipe WebAssembly; see the audit report.
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) at the repository root lists the third-party licenses. The web build serves the same file at `/THIRD_PARTY_NOTICES.txt`. JossChat itself is licensed under the [MIT License](LICENSE); third-party components remain subject to their own licenses. Upstream has not published third-party notices for the MediaPipe WebAssembly; see the audit report.
 
 ### Tester accounts and moderation (operator script)
 
