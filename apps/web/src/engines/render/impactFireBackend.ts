@@ -66,6 +66,8 @@ uniform float uTime;
 uniform float uEnvelope;
 uniform float uBurst;
 uniform float uBurstProgress;
+uniform float uWaveProgress;
+uniform float uSparkProgress;
 uniform float uFlicker;
 uniform float uAspect;
 uniform float uSeed;
@@ -162,21 +164,51 @@ void main() {
   }
   emberA = clamp(emberA * uEnvelope, 0.0, 1.0);
 
-  // Burst at the panel centre (the arrival point): a radial flare and an expanding heat ring.
-  vec2 c = p - vec2(0.0, 0.5);
-  float dc = length(c);
-  float flareR = 0.08 + 0.14 * uBurstProgress;
-  float flare = exp(-(dc * dc) / (flareR * flareR)) * uBurst;
-  float ringR = mix(0.05, 0.45, uBurstProgress);
-  float ringW = 0.025 + 0.03 * uBurstProgress;
-  float ringNoise = valueNoise(vec3(c * 6.0 + seed.xy, t * 2.0));
-  float ring = exp(-pow((dc - ringR) / ringW, 2.0)) * uBurst * (0.7 + 0.3 * ringNoise);
+  // Measure radial distances in units of the shorter panel side.
+  vec2 c = (p - vec2(0.0, 0.5)) / min(1.0, uAspect);
+  float d = length(c);
+  vec3 glow = mix(uMidColor, uHotColor, emberA) * emberA;
+  float glowA = emberA;
 
-  // Flames are opaque-ish light without extra glow; additive glow only for the burst and ember cores.
+  if (uBurst > 0.0 && d < 0.55) {
+    float b = uBurstProgress;
+    float core = exp(-d * d * 330.0) * uBurst;
+    float radius = 0.035 + 0.34 * b * (2.0 - b);
+    float turbulence = fbm(vec3(c * (12.0 - 6.0 * b), t * 4.0) + seed);
+    float rim = (d - radius * (0.76 + 0.48 * turbulence)) / (0.03 + 0.05 * b);
+    float plasma = exp(-rim * rim) * uBurst * (0.24 + 0.5 * turbulence);
+    glow += uHotColor * core + mix(uEdgeColor, uMidColor, smoothstep(0.3, 0.72, turbulence)) * plasma;
+    glowA += core + plasma;
+  }
+
+  if (uWaveProgress < 1.0) {
+    float w = uWaveProgress;
+    float offset = (d - 0.64 * w * (2.0 - w)) / (0.009 + 0.014 * w);
+    float wave = 0.36 * exp(-offset * offset) * smoothstep(0.0, 0.12, w) * (1.0 - w);
+    glow += mix(uMidColor, uHotColor, 0.65) * wave;
+    glowA += wave;
+  }
+
+  // One seeded trajectory per angular sector keeps fragment cost independent of particle count.
+  if (uSparkProgress < 1.0 && d > 0.025) {
+    float sector = (atan(c.y, c.x) / 6.2831853 + 0.5) * 40.0;
+    float id = floor(sector) + seed.x;
+    float speed = hash11(id);
+    float age = uSparkProgress;
+    float travel = age * (2.0 - age);
+    float radius = 0.04 + (0.26 + 0.45 * speed) * travel;
+    float across = (fract(sector) - 0.25 - 0.5 * hash11(id + 41.0)) * d * 0.15708;
+    float chip = step(0.72, hash11(id + 82.0));
+    vec2 delta = vec2((d - radius) / mix(0.034 - 0.025 * age, 0.012, chip),
+                      across / mix(0.005, 0.009, chip));
+    float spark = exp(-dot(delta, delta)) * smoothstep(0.0, 0.08, age)
+                * (1.0 - smoothstep(0.25 + 0.25 * speed, 1.0, age));
+    glow += mix(uHotColor, uMidColor, chip) * spark;
+    glowA += spark;
+  }
+
   vec3 rgb = color * flameA * uFlicker;
   float alpha = flameA;
-  vec3 glow = uHotColor * flare + mix(uMidColor, uHotColor, 0.4) * ring * 0.75 + mix(uMidColor, uHotColor, emberA) * emberA;
-  float glowA = clamp(flare + ring * 0.75 + emberA, 0.0, 1.0);
   rgb += glow;
   alpha = clamp(alpha + glowA * (1.0 - alpha), 0.0, 1.0);
   gl_FragColor = vec4(min(rgb, vec3(alpha)), alpha);
@@ -190,6 +222,8 @@ interface ImpactUniforms {
   uEnvelope: IUniform<number>;
   uBurst: IUniform<number>;
   uBurstProgress: IUniform<number>;
+  uWaveProgress: IUniform<number>;
+  uSparkProgress: IUniform<number>;
   uFlicker: IUniform<number>;
   uAspect: IUniform<number>;
   uSeed: IUniform<number>;
@@ -211,6 +245,8 @@ export function createThreeImpactFireBackend(events: ImpactFireBackendEvents): I
     uEnvelope: { value: 0 },
     uBurst: { value: 0 },
     uBurstProgress: { value: 0 },
+    uWaveProgress: { value: 0 },
+    uSparkProgress: { value: 0 },
     uFlicker: { value: 1 },
     uAspect: { value: IMPACT_FIRE_WIDTH_PX / IMPACT_FIRE_HEIGHT_PX },
     uSeed: { value: 0 },
@@ -254,6 +290,8 @@ export function createThreeImpactFireBackend(events: ImpactFireBackendEvents): I
       uniforms.uEnvelope.value = values.envelope;
       uniforms.uBurst.value = values.burst;
       uniforms.uBurstProgress.value = values.burstProgress;
+      uniforms.uWaveProgress.value = values.waveProgress;
+      uniforms.uSparkProgress.value = values.sparkProgress;
       uniforms.uFlicker.value = values.flicker;
       uniforms.uAspect.value = values.aspect;
       uniforms.uSeed.value = values.seed;

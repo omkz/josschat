@@ -3,6 +3,7 @@
   // with audio. The MediaStream is bound to the element directly from
   // `onRemoteStream`; it never enters Svelte state. Only UI facts (stream
   // present, playback blocked, frames frozen) are runes.
+  import ImpactMedia from './ImpactMedia.svelte';
   import { untrack } from 'svelte';
   import type { ChatController } from '../../engines/rtc/chatController';
   import { PARTNER_VIDEO_PAUSED, TAP_TO_PLAY_HINT, TAP_TO_PLAY_LABEL } from './chatText';
@@ -89,7 +90,9 @@
 
 <section class="remote" aria-label={label} data-testid="remote-video">
   <!-- Unmirrored: shown as received (R10.6). Not muted, so the partner's audio plays. -->
-  <video bind:this={videoEl} class:visible={hasStream} playsinline autoplay aria-hidden="true"></video>
+  <ImpactMedia>
+    <video bind:this={videoEl} class:visible={hasStream} playsinline autoplay aria-hidden="true"></video>
+  </ImpactMedia>
   {#if !hasStream}
     <div class="empty" data-state={panelState}>
       <span class="sigil" aria-hidden="true">

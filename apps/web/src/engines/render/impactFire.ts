@@ -63,7 +63,7 @@ export function impactBurst(elapsedMs: number): number {
   return 1 - smoothstep(IMPACT_BURST_PEAK_MS, IMPACT_BURST_MS, t);
 }
 
-/** Burst progress in [0, 1] over `IMPACT_BURST_MS`; drives the expanding heat ring. */
+/** Burst progress in [0, 1] over `IMPACT_BURST_MS`; drives the expanding plasma. */
 export function impactBurstProgress(elapsedMs: number): number {
   return Math.min(1, Math.max(0, finiteMs(elapsedMs) / IMPACT_BURST_MS));
 }
@@ -102,6 +102,8 @@ export interface ImpactFireUniformValues {
   envelope: number;
   burst: number;
   burstProgress: number;
+  waveProgress: number;
+  sparkProgress: number;
   flicker: number;
   aspect: number;
   /** Per-Impact random seed in [0, 1). */
@@ -109,7 +111,7 @@ export interface ImpactFireUniformValues {
 }
 
 export function createImpactFireUniformValues(): ImpactFireUniformValues {
-  return { time: 0, envelope: 0, burst: 0, burstProgress: 0, flicker: 1, aspect: 4 / 3, seed: 0 };
+  return { time: 0, envelope: 0, burst: 0, burstProgress: 0, waveProgress: 0, sparkProgress: 0, flicker: 1, aspect: 4 / 3, seed: 0 };
 }
 
 /** Writes the uniforms of one Impact at `elapsedMs`. Allocation-free. */
@@ -124,6 +126,8 @@ export function writeImpactFireUniforms(
   out.envelope = impactEnvelope(t);
   out.burst = impactBurst(t);
   out.burstProgress = impactBurstProgress(t);
+  out.waveProgress = Math.min(1, t / 600);
+  out.sparkProgress = Math.min(1, t / 800);
   out.flicker = impactFlicker(t, seed);
   out.aspect = clampImpactAspect(aspect);
   out.seed = Number.isFinite(seed) ? seed - Math.floor(seed) : 0;

@@ -294,3 +294,15 @@ describe('impact fire hub', () => {
     expect(h.hub.attach(h.sink(0, 1).sink)).toBeNull();
   });
 });
+
+it('times plasma, shockwave and debris independently of the flame hold', () => {
+  const frame = createImpactFireUniformValues();
+  for (const ms of [0, 60, 379, 380, 400, 599, 600, 799, 800, 2500]) {
+    writeImpactFireUniforms(frame, ms, 0.2, 0.75);
+    expect(frame.burst === 1).toBe(ms === 60);
+    expect(frame.burstProgress === 1).toBe(ms >= 380);
+    expect(frame.waveProgress).toBe(Math.min(1, ms / 600));
+    expect(frame.sparkProgress).toBe(Math.min(1, ms / 800));
+    if (ms >= 380) expect(frame.envelope).toBe(ms === 2500 ? 0 : 1);
+  }
+});

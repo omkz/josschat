@@ -81,6 +81,24 @@
 
   let rootEl = $state<HTMLElement | null>(null);
   let canvas = $state<HTMLCanvasElement | null>(null);
+  // The keyed overlay owns the shake. Switching renderers never remounts this layer.
+  $effect(() => {
+    if (reduced) return;
+    const media = rootEl?.parentElement?.querySelector<HTMLElement>('[data-impact-media]');
+    if (!media?.animate) return;
+    const side = Math.min(media.clientWidth, media.clientHeight);
+    if (side < 150) return;
+    // Overscan by the current displacement on both sides, returning to the original crop.
+    const frame = (x: number, y: number) => ({
+      transform: `translate(${x}px, ${y}px) scale(${1 + 2 * Math.max(Math.abs(x), Math.abs(y)) / side})`,
+    });
+    const shake = media.animate(
+      [frame(0, 0), frame(-2.5, 1), frame(1.7, -0.8), frame(-1, 0.4), frame(0.5, 0), frame(0, 0)],
+      { duration: 150 },
+    );
+    return () => shake.cancel();
+  });
+
   let aspect = IMPACT_FIRE_WIDTH_PX / IMPACT_FIRE_HEIGHT_PX;
 
   $effect(() => {

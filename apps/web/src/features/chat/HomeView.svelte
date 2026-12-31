@@ -16,6 +16,7 @@
   the Login_View; every chat control is unavailable.
 -->
 <script lang="ts">
+  import ImpactMedia from './ImpactMedia.svelte';
   import ChatPanel from './ChatPanel.svelte';
   import { IDLE_TEXT_CHAT } from '../../engines/rtc/textChat';
   import FaceFilterPicker from '../playground/FaceFilterPicker.svelte';
@@ -528,14 +529,16 @@
 
       <section class="cell local" aria-label="Your camera preview" bind:this={localCellEl}>
         <!-- Composite_Canvas drawn unmirrored and sent unmirrored; mirrored for this preview by CSS only (R4.8). -->
-        {#key canvasGeneration}
-          <canvas
-            bind:this={canvasEl}
-            class:visible={compositeVisible}
-            data-composite-state={loop.compositeMayBeFrozen ? 'possibly-frozen' : 'live'}
-            aria-hidden="true"
-          ></canvas>
-        {/key}
+        <ImpactMedia>
+          {#key canvasGeneration}
+            <canvas
+              bind:this={canvasEl}
+              class:visible={compositeVisible}
+              data-composite-state={loop.compositeMayBeFrozen ? 'possibly-frozen' : 'live'}
+              aria-hidden="true"
+            ></canvas>
+          {/key}
+        </ImpactMedia>
         <video bind:this={videoEl} class="source" muted playsinline autoplay aria-hidden="true"></video>
         {#if !compositeVisible}
           <p class="placeholder">{camera.stateLabel}</p>

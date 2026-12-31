@@ -4,6 +4,7 @@
   // UI-meaningful facts into runes and disposes the session on unmount and on
   // pagehide. Engines, frames, landmarks and effect state stay outside
   // reactive state.
+  import ImpactMedia from '../chat/ImpactMedia.svelte';
   import { tick, untrack } from 'svelte';
   import { VIEW_PATHS } from '../../view';
   import type { CameraError, CameraState } from '../../engines/camera/cameraController';
@@ -371,14 +372,16 @@
   <div class="stage" bind:this={stageEl}>
   <section class="preview" aria-label="Camera preview" bind:this={localCellEl}>
     <!-- Composite_Canvas, drawn unmirrored; mirrored and scaled through CSS only (Requirements 3.1, 3.5, 3.8). -->
-    {#key canvasGeneration}
-      <canvas
-        bind:this={canvasEl}
-        class:visible={compositeVisible}
-        data-composite-state={loop.compositeMayBeFrozen ? 'possibly-frozen' : 'live'}
-        aria-hidden="true"
-      ></canvas>
-    {/key}
+    <ImpactMedia>
+      {#key canvasGeneration}
+        <canvas
+          bind:this={canvasEl}
+          class:visible={compositeVisible}
+          data-composite-state={loop.compositeMayBeFrozen ? 'possibly-frozen' : 'live'}
+          aria-hidden="true"
+        ></canvas>
+      {/key}
+    </ImpactMedia>
     <!-- Hidden source for tracking and the composite; never shown directly. -->
     <video bind:this={videoEl} class="source" muted playsinline autoplay aria-hidden="true"></video>
     {#if !compositeVisible}

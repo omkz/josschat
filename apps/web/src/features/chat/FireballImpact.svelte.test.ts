@@ -194,3 +194,29 @@ describe('FireballImpact CSS fallback timing (M7.1 regression)', () => {
     expect(onfinish).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each([true, false])('isolates shake and never restarts it on fallback (reduced=%s)', (reducedMotion) => {
+  const media = document.createElement('div');
+  media.dataset['impactMedia'] = '';
+  const cancel = vi.fn();
+  const animate = vi.fn(() => ({ cancel }));
+  Object.defineProperties(media, {
+    clientWidth: { value: 640 },
+    clientHeight: { value: 480 },
+    animate: { value: animate },
+  });
+  document.body.append(media);
+  const { hub, sinks } = fakeHub();
+  render({ hub, reducedMotion });
+  expect(animate).toHaveBeenCalledTimes(reducedMotion ? 0 : 1);
+  if (!reducedMotion) {
+    expect(animate).toHaveBeenCalledWith(expect.any(Array), { duration: 150 });
+    vi.advanceTimersByTime(100);
+    sinks[0]!.unavailable();
+    flushSync();
+    expect(animate).toHaveBeenCalledTimes(1);
+  }
+  unmount(mounted!);
+  mounted = null;
+  expect(cancel).toHaveBeenCalledTimes(reducedMotion ? 0 : 1);
+});

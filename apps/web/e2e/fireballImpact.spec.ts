@@ -100,3 +100,44 @@ test('a camera stop mid-flight cancels the flight and shows no Impact', async ({
   );
   expect(impactSeen).toBe(false);
 });
+
+test('the WebGL shockwave stays circular on wide and narrow panels and clears by 800 ms', async ({ page }) => {
+  await page.goto('/playground');
+  const samples = await page.evaluate(async () => {
+    const base = '/src/engines/render/';
+    const { createThreeImpactFireBackend } = await import(base + 'impactFireBackend.ts');
+    const { createImpactFireUniformValues, writeImpactFireUniforms } = await import(base + 'impactFire.ts');
+    if (!document.createElement('canvas').getContext('webgl2')) return null;
+    const backend = createThreeImpactFireBackend({ lost() {}, restored() {} });
+    const frame = createImpactFireUniformValues();
+    const canvas = document.createElement('canvas');
+    canvas.width = backend.source.width;
+    canvas.height = backend.source.height;
+    const ctx = canvas.getContext('2d')!;
+    try {
+      return [0.6, 1.8].map((aspect) => {
+        // At 400 ms the plasma is gone. Sample the upper arc away from the flames.
+        const radius = 0.64 * (2 / 3) * (2 - 2 / 3);
+        const sample = (ms: number) => {
+          writeImpactFireUniforms(frame, ms, 0.27, aspect);
+          backend.render(frame);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(backend.source, 0, 0);
+          return [0.65, 0.9, 2.2, 2.48].map((angle) => {
+            const x = 0.5 + Math.cos(angle) * radius / Math.max(1, aspect);
+            const y = 0.5 - Math.sin(angle) * radius * Math.min(1, aspect);
+            return ctx.getImageData(x * canvas.width, y * canvas.height, 1, 1).data[3]!;
+          });
+        };
+        return { wave: sample(400), clear: sample(800) };
+      });
+    } finally {
+      backend.dispose();
+    }
+  });
+  test.skip(samples === null, 'WebGL 2 unavailable');
+  for (const { wave, clear } of samples!) {
+    expect(Math.min(...wave)).toBeGreaterThan(10);
+    expect(Math.max(...clear)).toBe(0);
+  }
+});
