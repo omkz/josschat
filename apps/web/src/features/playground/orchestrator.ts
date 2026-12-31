@@ -1533,7 +1533,9 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       faceWarm = false;
       // Closes every task instance now (the release runs before the call's first await). An
       // active Face_Filter keeps face tracking (M5.1 Decision 3); it is reloaded below.
-      tracking.setActiveModels(faceFilter === "off" ? NO_MODELS : loadedModelList()).then(refreshDelegates, () => undefined);
+      const loop = phase === "running" || phase === "paused";
+      // Without a camera loop nothing loads; `start` loads the filter's face model later.
+      tracking.setActiveModels(faceFilter !== "off" && loop && !trackingFailed ? loadedModelList() : NO_MODELS).then(refreshDelegates, () => undefined);
       stageHands = NO_HANDS;
       stageFace = null;
       const now = effectNow();
@@ -1553,7 +1555,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         tracked: false,
         ...effectStatePatch(now),
       });
-      if (faceFilter !== "off" && (phase === "running" || phase === "paused") && !trackingFailed) loadModels();
+      if (faceFilter !== "off" && loop && !trackingFailed) loadModels();
     },
 
     retryTracking() {
@@ -1585,11 +1587,15 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       faceFilter = next;
       renderInput.faceFilter = engineFilterOf(next);
       const loop = phase === "running" || phase === "paused";
-      if (loop) filterVisuals?.activate(next);
+      // Published before activation: a synchronous visual failure reports during `activate`
+      // and must not be cleared afterwards.
       publish({ faceFilter: next, faceFilterError: false });
+      if (loop) filterVisuals?.activate(next);
       if (!trackingEnabled && next === "off") {
-        // Nothing needs a model any more: release the filter's face model.
+        // Nothing needs a model any more: cancel a pending face load (its instance is
+        // closed when it resolves) and release a loaded one.
         stageFace = null;
+        supersedeLoads();
         releaseUnneededModels();
         if (loop) publish({ models: "idle", failedModels: NO_MODELS });
       } else if (!loop || trackingFailed) {

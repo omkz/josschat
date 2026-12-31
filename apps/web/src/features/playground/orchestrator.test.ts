@@ -33,7 +33,7 @@ import {
   type FrameTapSample,
 } from "./orchestrator";
 import type { VideoFrameClock, VideoFrameInfo } from "../../engines/scheduler/videoFrameClock";
-import type { FaceFilterId } from "./faceFilters";
+import { describeFaceFilterStatus, type FaceFilterId } from "./faceFilters";
 
 /** Records `request`/`cancel` and runs callbacks only when the test flushes. */
 function createFrames() {
@@ -1789,5 +1789,62 @@ describe("M5.1 face filters", () => {
     await flushPromises();
     expect(s.orchestrator.getSnapshot().models).toBe("ready");
     expect(s.loadedModels()).toEqual(["face"]);
+  });
+});
+
+describe("M5.1 face filter regressions", () => {
+  it("cancels a pending face-model load when the filter turns Off with gesture tracking off", async () => {
+    const s = setup({ activeEffect: "gesture", trackingEnabled: false, deferLoads: true });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.orchestrator.setFaceFilter("sunglasses");
+    expect(s.tracking.setActiveModels.at(-1)).toEqual(["face"]);
+    const cancelledBefore = s.tracking.cancelPendingLoads;
+    s.orchestrator.setFaceFilter("off");
+    expect(s.tracking.cancelPendingLoads).toBeGreaterThan(cancelledBefore);
+    s.resolveLoads();
+    await flushPromises();
+    // The stale instance is closed, never registered, and nothing runs inference.
+    expect(s.loadedModels()).toEqual([]);
+    expect(s.tracking.closed).toContain("face");
+    s.tracking.processFrame.length = 0;
+    for (let i = 0; i < 4; i++) s.frame(70);
+    expect(s.tracking.processFrame).toEqual([]);
+    expect(s.orchestrator.getSnapshot().models).toBe("idle");
+  });
+
+  it("loads no model before the camera starts when gesture tracking is turned off with a filter selected", async () => {
+    const s = setup({ activeEffect: "gesture" });
+    s.orchestrator.setFaceFilter("sunglasses");
+    s.orchestrator.setTrackingEnabled(false);
+    await flushPromises();
+    expect(s.tracking.setActiveModels.every((models) => models.length === 0)).toBe(true);
+    expect(s.loadedModels()).toEqual([]);
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    expect(s.loadedModels()).toEqual(["face"]);
+  });
+
+  it("keeps a synchronous filter failure from setFaceFilter, with its retry", () => {
+    const activations: FaceFilterId[] = [];
+    let orchestrator: ReturnType<typeof setup>["orchestrator"] | null = null;
+    const s = setup({
+      filterVisuals: {
+        activate(filter) {
+          activations.push(filter);
+          // Like the isolated switcher when the visual's `init` throws.
+          if (filter === "sunglasses") orchestrator?.reportFaceFilterError(new Error("init failed"));
+        },
+      },
+    });
+    orchestrator = s.orchestrator;
+    s.orchestrator.start(s.video.element);
+    s.orchestrator.setFaceFilter("sunglasses");
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ faceFilter: "sunglasses", faceFilterError: true, phase: "running" });
+    expect(describeFaceFilterStatus(s.orchestrator.getSnapshot())?.kind).toBe("error");
+    expect(s.orchestrator.retryFaceFilter()).toBe(true);
+    // The retry fails the same way and keeps the error.
+    expect(s.orchestrator.getSnapshot().faceFilterError).toBe(true);
+    expect(activations).toEqual(["off", "sunglasses", "off", "sunglasses"]);
   });
 });
