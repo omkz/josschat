@@ -10,6 +10,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIREBALL_FLIGHT_MS } from '../../engines/rtc/interaction';
+import { IMPACT_TOTAL_MS } from '../../engines/render/impactFire';
 import type { BrowserSessionOptions } from './browserSession';
 import { THROW_FIREBALL_LABEL } from '../chat/chatText';
 import { RECEIVE_FIREBALL_LABEL, THROW_HINT } from './crossScreenText';
@@ -193,5 +194,115 @@ describe('Playground cross-screen demo', () => {
     const hrefs = [...target.querySelectorAll('a')].map((a) => a.getAttribute('href'));
     expect(hrefs).not.toContain('/playground');
     expect(source).not.toMatch(/fetch\(|WebSocket|RTCPeerConnection|RTCDataChannel/);
+  });
+});
+describe('Playground Fireball Impact (M7.1)', () => {
+  const impactsIn = (selector: string): Element[] => [
+    ...target.querySelectorAll(`${selector} [data-testid="fireball-impact"]`),
+  ];
+  const partnerImpacts = () => impactsIn('.partner-cell');
+  const localImpacts = () => impactsIn('section.preview');
+  async function startCamera(): Promise<void> {
+    button('Start camera').click();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    flushSync();
+  }
+
+  it('lands an outgoing throw on the second panel only after the flight, for 2.5 s', () => {
+    mountPlayground();
+    button(THROW_FIREBALL_LABEL).click();
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(0);
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(1);
+    expect(localImpacts()).toHaveLength(0);
+    vi.advanceTimersByTime(IMPACT_TOTAL_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(0);
+  });
+
+  it('shows Impacts on both panels at once, and a gesture release lands like the button', () => {
+    mountPlayground();
+    expect(captured.options?.combo?.release()).toBe(true);
+    button(RECEIVE_FIREBALL_LABEL).click();
+    flushSync();
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(1);
+    expect(localImpacts()).toHaveLength(1);
+  });
+
+  it('replaces the Impact on the same panel and the old timer never removes the new one', () => {
+    mountPlayground();
+    button(THROW_FIREBALL_LABEL).click();
+    flushSync();
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    const first = partnerImpacts()[0];
+    button(THROW_FIREBALL_LABEL).click();
+    flushSync();
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(1);
+    expect(partnerImpacts()[0]).not.toBe(first);
+    // The first Impact's 2.5 s end passes; the replacement keeps running.
+    vi.advanceTimersByTime(IMPACT_TOTAL_MS - FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(1);
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(0);
+  });
+
+  it('a camera stop mid-flight cancels the flight and shows no Impact', async () => {
+    mountPlayground();
+    await startCamera();
+    button(THROW_FIREBALL_LABEL).click();
+    button(RECEIVE_FIREBALL_LABEL).click();
+    flushSync();
+    button('Stop camera').click();
+    flushSync();
+    expect(flights('outgoing')).toHaveLength(0);
+    expect(flights('incoming')).toHaveLength(0);
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS * 2);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(0);
+    expect(localImpacts()).toHaveLength(0);
+  });
+
+  it('a camera stop removes a running Impact', async () => {
+    mountPlayground();
+    await startCamera();
+    button(THROW_FIREBALL_LABEL).click();
+    flushSync();
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(1);
+    button('Stop camera').click();
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(0);
+  });
+
+  it('unmount removes Impacts without leaving timers behind', () => {
+    mountPlayground();
+    button(THROW_FIREBALL_LABEL).click();
+    flushSync();
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect(partnerImpacts()).toHaveLength(1);
+    unmount(app!);
+    app = null;
+    expect(document.querySelector('[data-testid="fireball-impact"]')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reduced motion shows the static glow', () => {
+    mountPlayground(true);
+    button(THROW_FIREBALL_LABEL).click();
+    flushSync();
+    vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+    flushSync();
+    expect((partnerImpacts()[0] as HTMLElement | undefined)?.dataset['mode']).toBe('reduced');
   });
 });

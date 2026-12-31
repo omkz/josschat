@@ -52,6 +52,13 @@ export interface InteractionSnapshot {
   readonly outgoing: number | null;
   /** Flight id of the playing Incoming_Throw, or null. */
   readonly incoming: number | null;
+  /**
+   * Id of the last Outgoing_Throw that completed its flight (M7.1). Set only by the
+   * flight-completion timer; cancellation, the Chat_State gate and dispose reset it to null.
+   */
+  readonly landedOutgoing: number | null;
+  /** Id of the last Incoming_Throw that completed its flight (M7.1); see `landedOutgoing`. */
+  readonly landedIncoming: number | null;
 }
 
 export type InteractionChangeCause = 'sent' | 'received';
@@ -62,8 +69,13 @@ export interface InteractionSession {
   attach(channel: RTCDataChannel | null): void;
   /** Removes the channel handlers and closes the channel (R1.4, R1.5). */
   detach(): void;
-  /** Chat_State gate; `false` clears both flights and their timers (R6.1). */
+  /** Chat_State gate; `false` clears both flights, their timers and the landed ids (R6.1). */
   setConnected(connected: boolean): void;
+  /**
+   * Cancels both flights without landing them and clears the landed ids (M7.1: camera
+   * stop and the Paused_State). The session stays usable.
+   */
+  cancelFlights(): void;
   /**
    * Sends one Fireball_Throw and starts one Outgoing_Throw when available (R3.4, R3.5).
    * Returns true exactly when the throw was sent and the Outgoing_Throw started (M3.2 R3.7).
@@ -152,7 +164,8 @@ export function createInteractionSession(options: InteractionSessionOptions): In
   let incoming: number | null = null;
   let outgoingTimer: unknown = null;
   let incomingTimer: unknown = null;
-
+  let landedOutgoing: number | null = null;
+  let landedIncoming: number | null = null;
   /** Last Event_Id this side sent in the Match. */
   let lastSentEventId = 0;
   /** Highest Event_Id received in the Match; the channel is ordered (R4.3). */
@@ -169,6 +182,8 @@ export function createInteractionSession(options: InteractionSessionOptions): In
       sendFailed,
       outgoing,
       incoming,
+      landedOutgoing,
+      landedIncoming,
     });
   }
 
@@ -180,7 +195,9 @@ export function createInteractionSession(options: InteractionSessionOptions): In
       a.available === b.available &&
       a.sendFailed === b.sendFailed &&
       a.outgoing === b.outgoing &&
-      a.incoming === b.incoming
+      a.incoming === b.incoming &&
+      a.landedOutgoing === b.landedOutgoing &&
+      a.landedIncoming === b.landedIncoming
     );
   }
 
@@ -228,6 +245,8 @@ export function createInteractionSession(options: InteractionSessionOptions): In
       outgoingTimer = null;
       if (outgoing !== id) return;
       outgoing = null;
+      // The only place an Outgoing_Throw lands (M7.1 R1.5).
+      landedOutgoing = id;
       update();
     }, FIREBALL_FLIGHT_MS);
   }
@@ -240,10 +259,19 @@ export function createInteractionSession(options: InteractionSessionOptions): In
       incomingTimer = null;
       if (incoming !== id) return;
       incoming = null;
+      // The only place an Incoming_Throw lands (M7.1 R1.5).
+      landedIncoming = id;
       update();
     }, FIREBALL_FLIGHT_MS);
   }
 
+  /** Cancels both flights without landing them; running Impacts end with the landed ids. */
+  function cancelAll(): void {
+    clearOutgoing();
+    clearIncoming();
+    landedOutgoing = null;
+    landedIncoming = null;
+  }
   /** Fixed ring of the last `RATE_LIMIT.count` arrivals; records the arrival when allowed. */
   function admitArrival(): boolean {
     const at = now();
@@ -422,10 +450,12 @@ export function createInteractionSession(options: InteractionSessionOptions): In
     setConnected(next) {
       if (disposed || next === connected) return;
       connected = next;
-      if (!connected) {
-        clearOutgoing();
-        clearIncoming();
-      }
+      if (!connected) cancelAll();
+      update();
+    },
+    cancelFlights() {
+      if (disposed) return;
+      cancelAll();
       update();
     },
 
@@ -468,8 +498,7 @@ export function createInteractionSession(options: InteractionSessionOptions): In
     dispose() {
       if (disposed) return;
       releaseChannel();
-      clearOutgoing();
-      clearIncoming();
+      cancelAll();
       connected = false;
       disposed = true;
     },

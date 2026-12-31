@@ -22,6 +22,10 @@ export interface LocalThrowState {
   readonly outgoing: number | null;
   /** Flight id of the playing second-panel to Local_Panel flight, or null. */
   readonly incoming: number | null;
+  /** Id of the last outgoing flight that completed (M7.1); set only by its completion timer. */
+  readonly landedOutgoing: number | null;
+  /** Id of the last incoming flight that completed (M7.1); set only by its completion timer. */
+  readonly landedIncoming: number | null;
 }
 
 export interface LocalThrowTimers {
@@ -35,8 +39,13 @@ export interface LocalThrow {
   throwFireball(): boolean;
   /** Simulates a partner's throw: starts an incoming flight. False while one is playing or after dispose. */
   receiveFireball(): boolean;
-  /** Clears both flights and their timers; the instance stays usable. */
+  /** Clears both flights, their timers and the landed ids; the instance stays usable. */
   reset(): void;
+  /**
+   * Cancels both flights without landing them and clears the landed ids (M7.1: camera
+   * stop and the Paused_State). The instance stays usable.
+   */
+  cancel(): void;
   /** Clears both flights and rejects further throws. Idempotent. */
   dispose(): void;
   /** Hook for the orchestrator's Gesture_Mode release path. */
@@ -58,10 +67,14 @@ export function createLocalThrow(
   let incoming: number | null = null;
   let outgoingTimer: unknown = null;
   let incomingTimer: unknown = null;
-  let state: LocalThrowState = Object.freeze({ outgoing, incoming });
-
+  let landedOutgoing: number | null = null;
+  let landedIncoming: number | null = null;
+  function snapshot(): LocalThrowState {
+    return Object.freeze({ outgoing, incoming, landedOutgoing, landedIncoming });
+  }
+  let state: LocalThrowState = snapshot();
   function publish(): void {
-    state = Object.freeze({ outgoing, incoming });
+    state = snapshot();
     onChange(state);
   }
 
@@ -74,10 +87,13 @@ export function createLocalThrow(
         outgoingTimer = null;
         if (outgoing !== id) return;
         outgoing = null;
+        // The only place a flight lands (M7.1 R1.5).
+        landedOutgoing = id;
       } else {
         incomingTimer = null;
         if (incoming !== id) return;
         incoming = null;
+        landedIncoming = id;
       }
       publish();
     }, FIREBALL_FLIGHT_MS);
@@ -97,9 +113,11 @@ export function createLocalThrow(
     if (incomingTimer !== null) timers.clearTimeout(incomingTimer);
     outgoingTimer = null;
     incomingTimer = null;
-    const had = outgoing !== null || incoming !== null;
+    const had = outgoing !== null || incoming !== null || landedOutgoing !== null || landedIncoming !== null;
     outgoing = null;
     incoming = null;
+    landedOutgoing = null;
+    landedIncoming = null;
     return had;
   }
 
@@ -110,6 +128,10 @@ export function createLocalThrow(
     throwFireball: () => start('outgoing'),
     receiveFireball: () => start('incoming'),
     reset() {
+      if (clear()) publish();
+    },
+    cancel() {
+      if (disposed) return;
       if (clear()) publish();
     },
     dispose() {

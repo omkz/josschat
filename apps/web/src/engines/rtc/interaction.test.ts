@@ -193,3 +193,92 @@ describe('createInteractionSession', () => {
     expect(changes.length).toBe(changesBefore);
   });
 });
+describe('landed signal (M7.1)', () => {
+  it('sets landedOutgoing only when the Outgoing_Throw completes', () => {
+    const { session, timers } = setup();
+    expect(session.throwFireball()).toBe(true);
+    const id = session.snapshot.outgoing;
+    expect(session.snapshot.landedOutgoing).toBeNull();
+    timers.fireAll();
+    expect(session.snapshot.outgoing).toBeNull();
+    expect(session.snapshot.landedOutgoing).toBe(id);
+    expect(session.snapshot.landedIncoming).toBeNull();
+  });
+  it('sets landedIncoming only when the Incoming_Throw completes, separately from outgoing', () => {
+    const { session, channel, timers } = setup();
+    channel.deliver(throwMessage(1));
+    const id = session.snapshot.incoming;
+    expect(session.snapshot.landedIncoming).toBeNull();
+    timers.fireAll();
+    expect(session.snapshot.landedIncoming).toBe(id);
+    expect(session.snapshot.landedOutgoing).toBeNull();
+  });
+  it('lands both directions independently', () => {
+    const { session, channel, timers } = setup();
+    session.throwFireball();
+    channel.deliver(throwMessage(1));
+    const out = session.snapshot.outgoing;
+    const inc = session.snapshot.incoming;
+    timers.fireAll();
+    expect(session.snapshot.landedOutgoing).toBe(out);
+    expect(session.snapshot.landedIncoming).toBe(inc);
+    expect(out).not.toBe(inc);
+  });
+  it('never lands a flight cancelled by cancelFlights', () => {
+    const { session, channel, timers } = setup();
+    session.throwFireball();
+    channel.deliver(throwMessage(1));
+    session.cancelFlights();
+    expect(session.snapshot.outgoing).toBeNull();
+    expect(session.snapshot.incoming).toBeNull();
+    expect(timers.pending.size).toBe(0);
+    timers.fireAll();
+    expect(session.snapshot.landedOutgoing).toBeNull();
+    expect(session.snapshot.landedIncoming).toBeNull();
+  });
+  it('cancelFlights clears earlier landed ids and keeps the session usable', () => {
+    const { session, timers } = setup();
+    session.throwFireball();
+    timers.fireAll();
+    expect(session.snapshot.landedOutgoing).not.toBeNull();
+    session.cancelFlights();
+    expect(session.snapshot.landedOutgoing).toBeNull();
+    expect(session.throwFireball()).toBe(true);
+    const id = session.snapshot.outgoing;
+    timers.fireAll();
+    expect(session.snapshot.landedOutgoing).toBe(id);
+  });
+  it('never lands a flight cleared by the Match ending (setConnected false)', () => {
+    const { session, channel, timers } = setup();
+    session.throwFireball();
+    channel.deliver(throwMessage(1));
+    session.setConnected(false);
+    timers.fireAll();
+    expect(session.snapshot.landedOutgoing).toBeNull();
+    expect(session.snapshot.landedIncoming).toBeNull();
+  });
+  it('a stale completion timer of a cancelled flight never lands the replacement early', () => {
+    const timers = mockTimers();
+    const session = createInteractionSession({ matchId: MATCH, onChange: () => {}, isPaused: () => false, timers });
+    const channel = new MockChannel();
+    session.attach(channel.asChannel());
+    session.setConnected(true);
+    session.throwFireball();
+    const [staleCallback] = [...timers.pending.values()];
+    session.cancelFlights();
+    session.throwFireball();
+    const replacement = session.snapshot.outgoing;
+    staleCallback!();
+    expect(session.snapshot.outgoing).toBe(replacement);
+    expect(session.snapshot.landedOutgoing).toBeNull();
+  });
+  it('never lands after dispose', () => {
+    const { session, channel, timers } = setup();
+    session.throwFireball();
+    channel.deliver(throwMessage(1));
+    session.dispose();
+    timers.fireAll();
+    expect(session.snapshot.landedOutgoing).toBeNull();
+    expect(session.snapshot.landedIncoming).toBeNull();
+  });
+});

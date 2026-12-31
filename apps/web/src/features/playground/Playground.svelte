@@ -37,6 +37,8 @@
   import { IDLE_INTERACTION } from '../../engines/rtc/chatController';
   import { isThrowAvailable, THROW_FIREBALL_LABEL } from '../chat/chatText';
   import FireballFlight from '../chat/FireballFlight.svelte';
+  import FireballImpact from '../chat/FireballImpact.svelte';
+  import { createImpactTrigger, impactKey } from '../chat/impactTrigger';
   import RemoteVideo from '../chat/RemoteVideo.svelte';
   import { createLocalStreamSource } from './localStreamSource';
   import { createLocalThrow, type LocalThrowState } from './localThrow';
@@ -94,7 +96,7 @@
   }
 
   // Local-only cross-screen flights (no partner, no DataChannel). Plain object; only the flight ids are reactive.
-  let flights = $state.raw<LocalThrowState>({ outgoing: null, incoming: null });
+  let flights = $state.raw<LocalThrowState>({ outgoing: null, incoming: null, landedOutgoing: null, landedIncoming: null });
   const localThrow = createLocalThrow((next) => {
     flights = next;
   });
@@ -230,6 +232,39 @@
     untrack(() => session.attachVideo(video));
   });
 
+  // Fireball Impacts (M7.1): the second panel shows outgoing landings, the Local_Panel
+  // incoming ones, each started once per landed key. A null key removes that panel's Impact.
+  const partnerTrigger = createImpactTrigger(null);
+  const localTrigger = createImpactTrigger(null);
+  let partnerImpact = $state<string | null>(null);
+  let localImpact = $state<string | null>(null);
+  const partnerLandedKey = $derived(impactKey('local', flights.landedOutgoing));
+  const localLandedKey = $derived(impactKey('local', flights.landedIncoming));
+  $effect(() => {
+    const key = partnerLandedKey;
+    untrack(() => {
+      if (key === null) partnerImpact = null;
+      else if (partnerTrigger.next(key)) partnerImpact = key;
+    });
+  });
+  $effect(() => {
+    const key = localLandedKey;
+    untrack(() => {
+      if (key === null) localImpact = null;
+      else if (localTrigger.next(key)) localImpact = key;
+    });
+  });
+  // Camera stop and the Paused_State cancel pending flights without landing them and end
+  // running Impacts (M7.1 safeguards).
+  const flightsHalted = $derived(cameraState !== 'active' || loop.phase === 'paused');
+  $effect(() => {
+    if (!flightsHalted) return;
+    untrack(() => {
+      localThrow.cancel();
+      partnerImpact = null;
+      localImpact = null;
+    });
+  });
   // Mirrors the camera stream into the second panel; cleared when the camera stops.
   $effect(() => {
     const video = videoEl;
@@ -351,6 +386,17 @@
     {:else if loop.phase === 'paused'}
       <p class="badge">Paused</p>
     {/if}
+    <!-- Fireball Impact on the Local_Panel (M7.1): a DOM layer, never in the Composite_Canvas. -->
+    {#key localImpact}
+      {#if localImpact !== null}
+        {@const key = localImpact}
+        <FireballImpact
+          onfinish={() => {
+            if (localImpact === key) localImpact = null;
+          }}
+        />
+      {/if}
+    {/key}
   </section>
   <div class="partner-cell" bind:this={partnerCellEl}>
     <RemoteVideo
@@ -359,6 +405,16 @@
       placeholder={PARTNER_PANEL_PLACEHOLDER}
       label={PARTNER_PANEL_LABEL}
     />
+    {#key partnerImpact}
+      {#if partnerImpact !== null}
+        {@const key = partnerImpact}
+        <FireballImpact
+          onfinish={() => {
+            if (partnerImpact === key) partnerImpact = null;
+          }}
+        />
+      {/if}
+    {/key}
   </div>
   <!-- Cross_Screen_Animation: above the stage, outside the Composite_Canvas; each flight id mounts a new instance. -->
   {#key flights.outgoing}

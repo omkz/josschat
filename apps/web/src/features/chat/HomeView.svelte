@@ -22,7 +22,7 @@
   import { DEFAULT_FACE_FILTER, describeFaceFilterStatus, type FaceFilterId } from '../playground/faceFilters';
   import { tick, untrack, type Snippet } from 'svelte';
   import type { CameraError, CameraState } from '../../engines/camera/cameraController';
-  import { IDLE_INTERACTION, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
+  import { IDLE_INTERACTION, NO_IMPACT_KEYS, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
   import type { RenderErrorReason } from '../../engines/render/webgl';
   import BrandHeader from '../../shared/components/BrandHeader.svelte';
   import type { AuthClient } from '../auth/authClient';
@@ -49,6 +49,8 @@
     SIGNED_OUT_MESSAGE,
   } from './chatText';
   import FireballFlight from './FireballFlight.svelte';
+  import FireballImpact from './FireballImpact.svelte';
+  import { createImpactTrigger } from './impactTrigger';
   import {
     createGuestPlayground,
     createLobbySession,
@@ -187,6 +189,7 @@
       announcement: null,
       interaction: IDLE_INTERACTION,
       textChat: IDLE_TEXT_CHAT,
+      impactKeys: NO_IMPACT_KEYS,
     };
   }
 
@@ -309,6 +312,8 @@
           disposeLobby();
           lobby = makeLobby(effect);
           loop = lobby.playground.getSnapshot();
+          // A new controller numbers its flights afresh: new triggers, no running Impacts.
+          resetImpacts();
           unsubscribe = connectLobby();
         },
       });
@@ -331,6 +336,46 @@
     untrack(() => lobby.playground.resetCombo());
   });
 
+  // Fireball Impacts (M7.1): one per panel, started once per landed key. The remote panel
+  // shows outgoing landings, the local panel incoming ones. A null key (Match end, Next,
+  // cancellation) removes that panel's Impact.
+  let remoteTrigger = createImpactTrigger(untrack(() => ui.impactKeys.outgoing));
+  let localTrigger = createImpactTrigger(untrack(() => ui.impactKeys.incoming));
+  let remoteImpact = $state<string | null>(null);
+  let localImpact = $state<string | null>(null);
+  function resetImpacts(): void {
+    remoteTrigger = createImpactTrigger(null);
+    localTrigger = createImpactTrigger(null);
+    remoteImpact = null;
+    localImpact = null;
+  }
+  const remoteLandedKey = $derived(ui.impactKeys.outgoing);
+  const localLandedKey = $derived(ui.impactKeys.incoming);
+  $effect(() => {
+    const key = remoteLandedKey;
+    untrack(() => {
+      if (key === null) remoteImpact = null;
+      else if (remoteTrigger.next(key)) remoteImpact = key;
+    });
+  });
+  $effect(() => {
+    const key = localLandedKey;
+    untrack(() => {
+      if (key === null) localImpact = null;
+      else if (localTrigger.next(key)) localImpact = key;
+    });
+  });
+  // Camera stop and the Paused_State cancel pending flights without landing them and end
+  // running Impacts (M7.1 safeguards).
+  const flightsHalted = $derived(cameraState !== 'active' || loop.phase === 'paused');
+  $effect(() => {
+    if (!flightsHalted) return;
+    untrack(() => {
+      lobby.controller?.cancelFlights();
+      remoteImpact = null;
+      localImpact = null;
+    });
+  });
   $effect(() => {
     const video = videoEl;
     const playground = lobby.playground;
@@ -468,6 +513,17 @@
           placeholder={guest ? GUEST_REMOTE_PLACEHOLDER : remotePlaceholder(ui.kind)}
           state={ui.kind}
         />
+        <!-- Fireball Impact on the Remote_Panel (M7.1); never in the Composite_Canvas. -->
+        {#key remoteImpact}
+          {#if remoteImpact !== null}
+            {@const key = remoteImpact}
+            <FireballImpact
+              onfinish={() => {
+                if (remoteImpact === key) remoteImpact = null;
+              }}
+            />
+          {/if}
+        {/key}
       </div>
 
       <section class="cell local" aria-label="Your camera preview" bind:this={localCellEl}>
@@ -484,7 +540,17 @@
         {#if !compositeVisible}
           <p class="placeholder">{camera.stateLabel}</p>
         {/if}
-
+        <!-- Fireball Impact on the Local_Panel (M7.1): a DOM layer over the preview, never transmitted. -->
+        {#key localImpact}
+          {#if localImpact !== null}
+            {@const key = localImpact}
+            <FireballImpact
+              onfinish={() => {
+                if (localImpact === key) localImpact = null;
+              }}
+            />
+          {/if}
+        {/key}
         {#if ui.inMatch && loop.compositeMayBeFrozen}
           <p class="badge" data-testid="paused-in-match">{PAUSED_IN_MATCH_NOTICE}</p>
         {/if}

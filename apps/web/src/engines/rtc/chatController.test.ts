@@ -446,6 +446,7 @@ describe('chatController', () => {
       [
         'announcement',
         'controls',
+        'impactKeys',
         'inMatch',
         'interaction',
         'kind',
@@ -734,5 +735,90 @@ describe('chat controller text chat regressions (M6.1)', () => {
     controller.dispose();
     expect(controller.snapshot.textChat.messages).toEqual([]);
     expect(JSON.stringify(controller.snapshot)).not.toContain('private');
+  });
+});
+describe('chatController landed keys (M7.1)', () => {
+  /** Runs only the timers started by `action`, such as one flight's completion timer. */
+  function fireTimersOf(timers: ReturnType<typeof mockTimers>, action: () => void): void {
+    const before = new Set(timers.pending.keys());
+    action();
+    for (const [handle, callback] of [...timers.pending]) {
+      if (before.has(handle)) continue;
+      timers.pending.delete(handle);
+      callback();
+    }
+  }
+  const throwEvent = (matchId: string, eventId: number) =>
+    JSON.stringify({ v: 1, type: 'fireball-throw', matchId, eventId });
+  function connectedMatch() {
+    const channels: MockDataChannel[] = [];
+    const harness = setup(undefined, () => {
+      const channel = new MockDataChannel();
+      channels.push(channel);
+      return channel;
+    });
+    const connect = (matchId: string, index: number) => {
+      harness.signaling.receive(matched(matchId));
+      nth(harness.sessions, index).emitState({ kind: 'connected' });
+      nth(channels, index).open();
+    };
+    harness.controller.start();
+    connect(MATCH_A, 0);
+    return { ...harness, channels, connect };
+  }
+  it('keys landings by Match and direction, only after completion', () => {
+    const { controller, channels, timers } = connectedMatch();
+    expect(controller.snapshot.impactKeys).toEqual({ outgoing: null, incoming: null });
+    let pendingOutgoing: (() => void) | undefined;
+    const before = new Set(timers.pending.keys());
+    expect(controller.throwFireball()).toBe(true);
+    for (const [handle, callback] of timers.pending) if (!before.has(handle)) pendingOutgoing = callback;
+    expect(controller.snapshot.impactKeys.outgoing).toBeNull();
+    const out = controller.snapshot.interaction.outgoing;
+    pendingOutgoing!();
+    expect(controller.snapshot.impactKeys).toEqual({ outgoing: `${MATCH_A}:${out}`, incoming: null });
+    fireTimersOf(timers, () => nth(channels, 0).deliver(throwEvent(MATCH_A, 1)));
+    expect(controller.snapshot.impactKeys.incoming).toMatch(new RegExp(`^${MATCH_A}:\\d+$`));
+    expect(controller.snapshot.impactKeys.outgoing).toBe(`${MATCH_A}:${out}`);
+  });
+  it('cancelFlights never lands pending flights and clears the keys', () => {
+    const { controller, channels, timers } = connectedMatch();
+    controller.throwFireball();
+    nth(channels, 0).deliver(throwEvent(MATCH_A, 1));
+    controller.cancelFlights();
+    expect(controller.snapshot.interaction.outgoing).toBeNull();
+    expect(controller.snapshot.interaction.incoming).toBeNull();
+    expect(controller.snapshot.impactKeys).toEqual({ outgoing: null, incoming: null });
+    // Still usable: the next throw lands normally.
+    fireTimersOf(timers, () => controller.throwFireball());
+    expect(controller.snapshot.impactKeys.outgoing).not.toBeNull();
+  });
+  it('a Match end clears the keys; the next Match keys a reused flight id differently', () => {
+    const { controller, signaling, timers, connect } = connectedMatch();
+    fireTimersOf(timers, () => controller.throwFireball());
+    const first = controller.snapshot.impactKeys.outgoing;
+    expect(first).toBe(`${MATCH_A}:1`);
+    signaling.receive({ v, type: 'partner-left', matchId: MATCH_A });
+    expect(controller.snapshot.impactKeys).toEqual({ outgoing: null, incoming: null });
+    controller.start();
+    connect(MATCH_B, 1);
+    fireTimersOf(timers, () => controller.throwFireball());
+    expect(controller.snapshot.impactKeys.outgoing).toBe(`${MATCH_B}:1`);
+    expect(controller.snapshot.impactKeys.outgoing).not.toBe(first);
+  });
+  it('keys a local flight as local:id, and cancelFlights and dispose never land it', () => {
+    const { controller, timers } = setup();
+    fireTimersOf(timers, () => controller.throwFireballLocal());
+    expect(controller.snapshot.interaction.landedOutgoing).toBe(1);
+    expect(controller.snapshot.impactKeys).toEqual({ outgoing: 'local:1', incoming: null });
+    controller.throwFireballLocal();
+    controller.cancelFlights();
+    expect(timers.pending.size).toBe(0);
+    expect(controller.snapshot.impactKeys).toEqual({ outgoing: null, incoming: null });
+    controller.throwFireballLocal();
+    const [callback] = [...timers.pending.values()];
+    controller.dispose();
+    callback?.();
+    expect(controller.snapshot.impactKeys.outgoing).toBeNull();
   });
 });

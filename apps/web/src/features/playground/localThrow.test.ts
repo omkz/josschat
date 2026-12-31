@@ -50,7 +50,7 @@ describe('createLocalThrow', () => {
     clock.advance(FIREBALL_FLIGHT_MS - 1);
     expect(local.state.outgoing).not.toBeNull();
     clock.advance(1);
-    expect(local.state).toEqual({ outgoing: null, incoming: null });
+    expect(local.state).toMatchObject({ outgoing: null, incoming: null });
     expect(local.throwFireball()).toBe(true);
   });
 
@@ -69,7 +69,7 @@ describe('createLocalThrow', () => {
     local.throwFireball();
     local.receiveFireball();
     local.reset();
-    expect(local.state).toEqual({ outgoing: null, incoming: null });
+    expect(local.state).toEqual({ outgoing: null, incoming: null, landedOutgoing: null, landedIncoming: null });
     expect(clock.pending()).toBe(0);
     local.throwFireball();
     local.dispose();
@@ -114,5 +114,51 @@ describe('createLocalStreamSource', () => {
     off();
     source.set(stream);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+});
+describe('localThrow landed signal (M7.1)', () => {
+  it('lands each direction only on completion, independently', () => {
+    const { clock, local } = setup();
+    local.throwFireball();
+    const out = local.state.outgoing;
+    clock.advance(FIREBALL_FLIGHT_MS / 2);
+    local.receiveFireball();
+    const inc = local.state.incoming;
+    expect(local.state.landedOutgoing).toBeNull();
+    clock.advance(FIREBALL_FLIGHT_MS / 2);
+    expect(local.state.landedOutgoing).toBe(out);
+    expect(local.state.landedIncoming).toBeNull();
+    clock.advance(FIREBALL_FLIGHT_MS / 2);
+    expect(local.state.landedIncoming).toBe(inc);
+    expect(local.state.landedOutgoing).toBe(out);
+  });
+  it('a gesture release lands like the button', () => {
+    const { clock, local } = setup();
+    expect(local.combo.release()).toBe(true);
+    const out = local.state.outgoing;
+    clock.advance(FIREBALL_FLIGHT_MS);
+    expect(local.state.landedOutgoing).toBe(out);
+  });
+  it('cancel never lands pending flights, clears landed ids and stays usable', () => {
+    const { clock, local } = setup();
+    local.throwFireball();
+    clock.advance(FIREBALL_FLIGHT_MS);
+    local.throwFireball();
+    local.receiveFireball();
+    local.cancel();
+    expect(local.state).toEqual({ outgoing: null, incoming: null, landedOutgoing: null, landedIncoming: null });
+    expect(clock.pending()).toBe(0);
+    clock.advance(FIREBALL_FLIGHT_MS * 2);
+    expect(local.state.landedOutgoing).toBeNull();
+    expect(local.state.landedIncoming).toBeNull();
+    expect(local.throwFireball()).toBe(true);
+  });
+  it('never lands after dispose', () => {
+    const { clock, local } = setup();
+    local.throwFireball();
+    local.dispose();
+    clock.advance(FIREBALL_FLIGHT_MS);
+    expect(local.state.landedOutgoing).toBeNull();
+    local.cancel();
   });
 });

@@ -4,12 +4,12 @@
  * imported by app code.
  */
 import { vi } from 'vitest';
-import { IDLE_INTERACTION, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
+import { IDLE_INTERACTION, NO_IMPACT_KEYS, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
 import { IDLE_TEXT_CHAT } from '../../engines/rtc/textChat';
 import type { ChatControls } from '../../engines/rtc/chatMachine';
 import type { RtcDiagnostics } from '../../engines/rtc/diagnostics';
 import type { OrchestratorSnapshot } from '../playground/orchestrator';
-import type { LobbyPlayground, LobbySession, LobbySessionFactory } from './lobbySession';
+import type { LobbyPlayground, LobbySession, LobbySessionFactory, LobbySessionOptions } from './lobbySession';
 
 export const NO_CONTROLS: ChatControls = Object.freeze({
   start: false,
@@ -38,6 +38,7 @@ export function uiState(overrides: Partial<ChatUiState> = {}): ChatUiState {
     announcement: null,
     interaction: IDLE_INTERACTION,
     textChat: IDLE_TEXT_CHAT,
+    impactKeys: NO_IMPACT_KEYS,
     ...overrides,
   };
 }
@@ -47,6 +48,8 @@ export interface MockLobby {
   readonly factory: LobbySessionFactory;
   readonly controller: ChatController & { publish(state: ChatUiState): void };
   readonly playground: LobbyPlayground;
+  /** The view callbacks passed to the factory (camera and loop state), once the view mounted. */
+  view(): LobbySessionOptions['view'];
 }
 
 /** `loop` overrides the Playground snapshot the view reads on mount (default: None, idle). */
@@ -82,6 +85,7 @@ export function mockLobby(
     throwFireball: vi.fn(() => false),
     sendChatMessage: vi.fn(() => 'sent' as const),
     throwFireballLocal: vi.fn(() => false),
+    cancelFlights: vi.fn(),
     dispose: vi.fn(),
     publish(state: ChatUiState) {
       snapshot = state;
@@ -117,5 +121,17 @@ export function mockLobby(
     dispose: vi.fn(),
   } as unknown as LobbyPlayground;
   const session: LobbySession = diagnostics !== undefined ? { playground, controller, diagnostics } : { playground, controller };
-  return { factory: () => session, controller, playground };
+  let options: LobbySessionOptions | null = null;
+  return {
+    factory: (next) => {
+      options = next;
+      return session;
+    },
+    controller,
+    playground,
+    view: () => {
+      if (options === null) throw new Error('view not mounted');
+      return options.view;
+    },
+  };
 }

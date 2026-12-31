@@ -87,6 +87,8 @@ export const IDLE_INTERACTION: InteractionSnapshot = Object.freeze({
   sendFailed: false,
   outgoing: null,
   incoming: null,
+  landedOutgoing: null,
+  landedIncoming: null,
 });
 
 const INTERACTION_ANNOUNCEMENTS: Readonly<Record<InteractionChangeCause, string>> = Object.freeze({
@@ -121,7 +123,20 @@ export interface ChatUiState {
   readonly interaction: InteractionSnapshot;
   /** Text chat of the Current_Match (M6.1); `IDLE_TEXT_CHAT` without one. */
   readonly textChat: TextChatSnapshot;
+  /** Landed keys for the Impact triggers (M7.1); see `landedImpactKeys`. */
+  readonly impactKeys: ImpactKeys;
 }
+/**
+ * Landed keys (M7.1): `matchId:id` for a flight of the Match's interaction session,
+ * `local:id` for a local-only flight. Null when no landed flight applies.
+ */
+export interface ImpactKeys {
+  /** Targets the Remote_Panel. */
+  readonly outgoing: string | null;
+  /** Targets the Local_Panel. */
+  readonly incoming: string | null;
+}
+export const NO_IMPACT_KEYS: ImpactKeys = Object.freeze({ outgoing: null, incoming: null });
 
 export type ChatUiListener = (state: ChatUiState) => void;
 export type RemoteStreamListener = (stream: MediaStream | null) => void;
@@ -205,6 +220,11 @@ export interface ChatController {
    * flight is playing, or after dispose.
    */
   throwFireballLocal(): boolean;
+  /**
+   * Cancels every pending flight without landing it and ends running Impacts (M7.1:
+   * camera stop and the Paused_State). Sends nothing.
+   */
+  cancelFlights(): void;
   /** Closes the peer and the socket, stops the outgoing tracks and clears timers. Idempotent. */
   dispose(): void;
 }
@@ -260,6 +280,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let localFlight: number | null = null;
   let localFlightTimer: unknown = null;
   let nextLocalFlightId = 1;
+  /** Id of the last local flight that completed (M7.1); set only by its completion timer. */
+  let localLanded: number | null = null;
 
   let moderationPending: ModerationAction | null = null;
   let sessionCheckPending = false;
@@ -303,13 +325,32 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       media: media.snapshot,
       announcement,
       interaction: withLocalFlight(interaction?.snapshot ?? IDLE_INTERACTION),
+      impactKeys: landedImpactKeys(),
       // Only the Current_Match's chat: a Match that ended without an open peer shows nothing.
       textChat: textChat !== null && state.match !== null && textChatMatchId === state.match.matchId ? textChat.snapshot : IDLE_TEXT_CHAT,
     });
   }
 
   function withLocalFlight(base: InteractionSnapshot): InteractionSnapshot {
-    return localFlight === null ? base : Object.freeze({ ...base, outgoing: localFlight });
+    if (localFlight === null && localLanded === null) return base;
+    return Object.freeze({
+      ...base,
+      outgoing: localFlight ?? base.outgoing,
+      landedOutgoing: localLanded ?? base.landedOutgoing,
+    });
+  }
+  /** A local landing exists only while not connected, so it never competes with the session's. */
+  function landedImpactKeys(): ImpactKeys {
+    const session = interaction?.snapshot ?? IDLE_INTERACTION;
+    const scope = interactionMatchId;
+    const outgoing =
+      localLanded !== null
+        ? `local:${localLanded}`
+        : scope !== null && session.landedOutgoing !== null
+          ? `${scope}:${session.landedOutgoing}`
+          : null;
+    const incoming = scope !== null && session.landedIncoming !== null ? `${scope}:${session.landedIncoming}` : null;
+    return outgoing === null && incoming === null ? NO_IMPACT_KEYS : Object.freeze({ outgoing, incoming });
   }
 
   function clearLocalFlight(): void {
@@ -318,8 +359,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       localFlightTimer = null;
     }
     localFlight = null;
+    localLanded = null;
   }
-
   function publish(): void {
     if (disposed) return;
     const next = buildUiState();
@@ -824,10 +865,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         localFlightTimer = null;
         if (localFlight !== id) return;
         localFlight = null;
+        localLanded = id;
         publish();
       }, FIREBALL_FLIGHT_MS);
       publish();
       return true;
+    },
+    cancelFlights() {
+      if (disposed) return;
+      clearLocalFlight();
+      // Inside the session's onChange the controller publishes; publish again for the local part.
+      interaction?.cancelFlights();
+      publish();
     },
     dispose() {
       if (disposed) return;
