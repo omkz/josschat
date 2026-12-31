@@ -19,7 +19,10 @@
  * Media tracks are owned by `mediaBoundary`: the session attaches the given tracks to its
  * transceivers and exposes the senders for `replaceTrack`, but never stops tracks itself.
  */
-import { ICE_RESTART_GRACE_MS, INTERACTION_CHANNEL_LABEL, PROTOCOL_VERSION } from '@josschat/shared';
+import { CHAT_CHANNEL_LABEL, ICE_RESTART_GRACE_MS, INTERACTION_CHANNEL_LABEL, PROTOCOL_VERSION } from '@josschat/shared';
+
+/** DataChannels negotiated on every Peer_Connection: the Interaction_Channel (M3.1) and the Chat_Channel (M6.1). */
+export const DATA_CHANNEL_LABELS: readonly string[] = Object.freeze([INTERACTION_CHANNEL_LABEL, CHAT_CHANNEL_LABEL]);
 import type { ClientMessage, IceCandidate, IceConfig, Role } from '@josschat/shared';
 import {
   errorName,
@@ -336,12 +339,16 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
     // The Interaction_Channel is created before the first offer so that offer negotiates
     // it (R1.1). A missing or throwing createDataChannel leaves video chat unaffected (R7.5).
     // `disableDataChannel` (diagnostics A/B switch) skips it the same way.
+    // The Chat_Channel (M6.1) is created the same way; each creation is wrapped separately,
+    // so one failing leaves the other and the call.
     if (!disableDataChannel && typeof pc.createDataChannel === 'function') {
-      try {
-        const channel = pc.createDataChannel(INTERACTION_CHANNEL_LABEL, { ordered: true });
-        options.onDataChannel?.(channel);
-      } catch {
-        // Unsupported or refused: the call continues without the Interaction_Channel.
+      for (const label of DATA_CHANNEL_LABELS) {
+        try {
+          const channel = pc.createDataChannel(label, { ordered: true });
+          options.onDataChannel?.(channel);
+        } catch {
+          // Unsupported or refused: the call continues without this channel.
+        }
       }
     }
   }
@@ -565,15 +572,16 @@ export function createPeerSession(options: PeerSessionOptions): PeerSession {
     options.onRemoteTrack?.(event.track, event.streams);
   };
   if (role === 'answerer' && !disableDataChannel) {
-    // Only the first channel with the expected label is passed on; any other is closed (R1.3).
-    let channelAccepted = false;
+    // Only the first channel of each known label is passed on; repeats and unknown
+    // labels are closed (M3.1 R1.3, M6.1).
+    const accepted = new Set<string>();
     pc.ondatachannel = (event) => {
       const channel = event.channel;
-      if (closed || channelAccepted || channel.label !== INTERACTION_CHANNEL_LABEL) {
+      if (closed || accepted.has(channel.label) || !DATA_CHANNEL_LABELS.includes(channel.label)) {
         closeChannel(channel);
         return;
       }
-      channelAccepted = true;
+      accepted.add(channel.label);
       options.onDataChannel?.(channel);
     };
   }

@@ -34,8 +34,8 @@ M6.1 adds plain-text chat with Unicode emoji to a connected Match, desktop first
 ### Requirement 3: Lifecycle
 
 1. Messages SHALL be cleared when the Match ends (including Next or a failed reconnect) and on a new Match. They SHALL never be stored.
-3. On a Match change, the draft SHALL be cleared and rate limits reset.
 2. WHILE the Chat_Channel is closed, the input SHALL be disabled with a reason.
+3. On a Match change, the draft SHALL be cleared and rate limits reset.
 
 ### Requirement 4: Preservation
 

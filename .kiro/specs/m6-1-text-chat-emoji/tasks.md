@@ -6,7 +6,7 @@ Work happens on `staging`; `main` is never modified. No backend, database or dep
 
 ## Tasks
 
-- [ ] 1. Chat protocol (`packages/shared/src/textChat.ts`)
+- [x] 1. Chat protocol (`packages/shared/src/textChat.ts`)
   - Add `CHAT_CHANNEL_LABEL`, version 1, `MAX_CHAT_CODE_POINTS = 500` (PROVISIONAL) and `MAX_CHAT_MESSAGE_BYTES = 4096`.
   - Add a strict schema `{ v, type: "chat", matchId, messageId, text }`: text of 1–500 code points that is not whitespace-only.
   - Add `parseChatMessage`, which checks the size before JSON and never throws, and `serializeChatMessage`.
@@ -15,7 +15,7 @@ Work happens on `staging`; `main` is never modified. No backend, database or dep
     - 501 code points, whitespace-only text, oversize frames, bad JSON, version, type and unknown fields are rejected.
   - _Requirements: 1.3, 2.2, 2.4_
 
-- [ ] 2. Text chat session (`apps/web/src/engines/rtc/textChat.ts`)
+- [x] 2. Text chat session (`apps/web/src/engines/rtc/textChat.ts`)
   - `createTextChatSession({ matchId, now, onChange })` with `attach`, `detach`, `dispose`, `send(text)` and a snapshot, modelled on `interaction.ts`.
   - **Send:** returns `sent`, `empty`, `too-long`, `rate-limited`, `not-open` or `failed`, and never throws.
   - **Receive:** drops invalid messages, another `matchId`, repeated or older ids, and messages over the inbound rate.
@@ -28,7 +28,7 @@ Work happens on `staging`; `main` is never modified. No backend, database or dep
     - text never appears in logs.
   - _Requirements: 1, 2.2, 2.4, 2.5, 3, 4.1, 4.3_
 
-- [ ] 3. Channel wiring (`peerConnection.ts`, `chatController.ts`)
+- [x] 3. Channel wiring (`peerConnection.ts`, `chatController.ts`)
   - **Offerer:** creates the Chat_Channel after the Interaction_Channel, each creation wrapped separately.
   - **Answerer:** accepts the first channel per known label and closes repeats and unknown labels.
   - `disableDataChannel` skips both channels.
@@ -43,7 +43,7 @@ Work happens on `staging`; `main` is never modified. No backend, database or dep
     - a channel from an old peer token is closed, not attached.
   - _Requirements: 3, 4.1, 4.2_
 
-- [ ] 4. Chat panel (`apps/web/src/features/chat/ChatPanel.svelte`)
+- [x] 4. Chat panel (`apps/web/src/features/chat/ChatPanel.svelte`)
   - In HomeView, beside the remote video, Tester_Mode only.
   - **Messages:** a polite live list, escaped text with `pre-wrap`, no `{@html}` or links.
   - **Input:** a textarea trimmed to 500 code points, with a remaining count.
@@ -53,8 +53,8 @@ Work happens on `staging`; `main` is never modified. No backend, database or dep
   - Render tests for each rule, including markup-looking text shown literally.
   - _Requirements: 1, 2.1, 2.3, 2.5, 3.2, 3.3_
 
-- [ ] 5. Verification
+- [x] 5. Verification
   - E2E (M2, MOCK MEDIA): two testers exchange text and emoji both ways, the history clears on Next, and the Fireball still crosses.
   - Run `test`, `typecheck` and `build` for web and shared, and the M1 and M2 e2e projects.
-  - Add `docs/m6-1-manual-verification.md` with pending checks for IME input, emoji rendering, rate and length notices, and report and block.
+  - Add `docs/m6-1-manual-verification.md` (manual checks pending) for IME input, emoji rendering, rate and length notices, and report and block.
   - _Requirements: 1–4_

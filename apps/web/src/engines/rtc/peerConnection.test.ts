@@ -1,7 +1,7 @@
 // Sanity tests for peerConnection.ts. RTCPeerConnection, RTCRtpSender, MediaStreamTrack and
 // timers are hand-written MOCKS (labelled below); no real WebRTC stack is exercised here.
 import { describe, expect, it } from 'vitest';
-import { ICE_RESTART_GRACE_MS, INTERACTION_CHANNEL_LABEL, PROTOCOL_VERSION } from '@josschat/shared';
+import { CHAT_CHANNEL_LABEL, ICE_RESTART_GRACE_MS, INTERACTION_CHANNEL_LABEL, PROTOCOL_VERSION } from '@josschat/shared';
 import type { ClientMessage, IceConfig } from '@josschat/shared';
 import { createRtcDiagnostics, matchRef, type TimedDiagnosticsEvent } from './diagnostics';
 import {
@@ -532,8 +532,12 @@ describe('createPeerSession default behavior without diagnostics (with MOCK RTCP
       iceServers: [{ urls: ['turn:turn.test:3478'], username: '1:x', credential: 'c' }],
       iceTransportPolicy: 'all',
     });
-    expect(pc.channels).toEqual([{ label: INTERACTION_CHANNEL_LABEL, init: { ordered: true } }]);
-    expect(channels).toHaveLength(1);
+    // M6.1: the Chat_Channel is negotiated next to the Interaction_Channel, both reliable and ordered.
+    expect(pc.channels).toEqual([
+      { label: INTERACTION_CHANNEL_LABEL, init: { ordered: true } },
+      { label: CHAT_CHANNEL_LABEL, init: { ordered: true } },
+    ]);
+    expect(channels).toHaveLength(2);
 
     await session.start();
     pc.setIceState('connected');
@@ -682,5 +686,40 @@ describe('createPeerSession with a diagnostics sink (with MOCK RTCPeerConnection
     expect(text).not.toContain('203.0.113.7');
     expect(text).not.toContain('192.168.1.30');
     expect(text).not.toContain('61000');
+  });
+});
+
+
+describe('createPeerSession data channels (M6.1, with MOCK RTCPeerConnection)', () => {
+  const channel = (label: string) => {
+    let closed = false;
+    return { label, close: () => (closed = true), get closed() { return closed; } };
+  };
+  it('Answerer accepts the first channel of each known label and closes repeats and unknown labels', () => {
+    const { pc, channels } = fullSetup({ role: 'answerer' });
+    const interaction = channel(INTERACTION_CHANNEL_LABEL);
+    const chat = channel(CHAT_CHANNEL_LABEL);
+    const repeat = channel(CHAT_CHANNEL_LABEL);
+    const unknown = channel('something-else');
+    for (const c of [interaction, chat, repeat, unknown]) {
+      pc.ondatachannel?.({ channel: c } as unknown as RTCDataChannelEvent);
+    }
+    expect(channels.map((c) => c.label)).toEqual([INTERACTION_CHANNEL_LABEL, CHAT_CHANNEL_LABEL]);
+    expect(repeat.closed).toBe(true);
+    expect(unknown.closed).toBe(true);
+    expect(chat.closed).toBe(false);
+  });
+
+  it('Offerer keeps the other channel and the call when one channel creation throws', async () => {
+    class OneFailingChannel extends FullMockPeerConnection {
+      override createDataChannel(label: string, init: RTCDataChannelInit) {
+        if (label === CHAT_CHANNEL_LABEL) throw new Error('refused');
+        return super.createDataChannel(label, init);
+      }
+    }
+    const { session, channels, sent } = fullSetup({ RTCPeerConnection: OneFailingChannel });
+    expect(channels.map((c) => c.label)).toEqual([INTERACTION_CHANNEL_LABEL]);
+    await session.start();
+    expect(sent.map((m) => m.type)).toEqual(['offer']);
   });
 });

@@ -33,7 +33,7 @@
  *
  * Framework-independent: no Svelte or UI imports.
  */
-import type { ReportReason, ServerMessage } from '@josschat/shared';
+import { CHAT_CHANNEL_LABEL, INTERACTION_CHANNEL_LABEL, type ReportReason, type ServerMessage } from '@josschat/shared';
 import {
   CHAT_STATE_LABELS,
   controlsFor,
@@ -57,6 +57,7 @@ import {
   type InteractionSession,
   type InteractionSnapshot,
 } from './interaction';
+import { createTextChatSession, IDLE_TEXT_CHAT, type ChatSendResult, type TextChatSession, type TextChatSnapshot } from './textChat';
 import type { DiagnosticsEvent, DiagnosticsSink } from './diagnostics';
 import type { MediaBoundary, MediaBoundarySnapshot, MediaControlResult } from './mediaBoundary';
 import { createPeerSession, type PeerSession, type PeerSessionOptions } from './peerConnection';
@@ -118,6 +119,8 @@ export interface ChatUiState {
   readonly announcement: ChatAnnouncement | null;
   /** Cross-screen interaction of the Current_Match; `IDLE_INTERACTION` without one. */
   readonly interaction: InteractionSnapshot;
+  /** Text chat of the Current_Match (M6.1); `IDLE_TEXT_CHAT` without one. */
+  readonly textChat: TextChatSnapshot;
 }
 
 export type ChatUiListener = (state: ChatUiState) => void;
@@ -194,6 +197,8 @@ export interface ChatController {
    * Returns true exactly when the throw was sent and an Outgoing_Throw started (M3.2 R3.7).
    */
   throwFireball(): boolean;
+  /** Sends one chat message on the Current_Match's Chat_Channel (M6.1); `not-open` without one. */
+  sendChatMessage(text: string): ChatSendResult;
   /**
    * Plays the Outgoing_Throw visual locally while no partner is connected. Sends nothing.
    * Returns true exactly when a local flight started; false while connected, while a
@@ -247,6 +252,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   /** Interaction session of one Match; survives peer rebuilds within that Match (R6.2). */
   let interaction: InteractionSession | null = null;
   let interactionMatchId: string | null = null;
+  /** Text chat session of one Match (M6.1); survives ICE restarts and peer rebuilds within it. */
+  let textChat: TextChatSession | null = null;
+  let textChatMatchId: string | null = null;
   const timerHandles = new Map<ChatTimer['name'], unknown>();
   /** Local-only Outgoing_Throw played while no partner is connected; never sent anywhere. */
   let localFlight: number | null = null;
@@ -295,6 +303,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       media: media.snapshot,
       announcement,
       interaction: withLocalFlight(interaction?.snapshot ?? IDLE_INTERACTION),
+      // Only the Current_Match's chat: a Match that ended without an open peer shows nothing.
+      textChat: textChat !== null && state.match !== null && textChatMatchId === state.match.matchId ? textChat.snapshot : IDLE_TEXT_CHAT,
     });
   }
 
@@ -446,6 +456,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       case 'closePeer':
         if (peer !== null && peer.session.matchId === effect.matchId) closeActivePeer();
         if (interactionMatchId === effect.matchId) disposeInteraction();
+        if (textChatMatchId === effect.matchId) disposeTextChat();
         return;
       case 'attachMedia': {
         const m = state.match;
@@ -516,6 +527,29 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     return created;
   }
 
+  /** Returns the text chat session of `matchId`, replacing the one of another Match (M6.1 R3). */
+  function textChatFor(matchId: string): TextChatSession {
+    if (textChat !== null && textChatMatchId === matchId) return textChat;
+    disposeTextChat();
+    const created = createTextChatSession({
+      matchId,
+      onChange: () => {
+        // A late callback from a replaced or disposed session changes nothing.
+        if (disposed || textChat !== created) return;
+        if (!draining) publish();
+      },
+    });
+    textChat = created;
+    textChatMatchId = matchId;
+    return created;
+  }
+  function disposeTextChat(): void {
+    const current = textChat;
+    if (current === null) return;
+    textChat = null;
+    textChatMatchId = null;
+    current.dispose();
+  }
   function disposeInteraction(): void {
     const current = interaction;
     if (current === null) return;
@@ -528,11 +562,19 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const token = ++peerToken;
     const isCurrent = (): boolean => !disposed && peer !== null && peer.token === token;
     const matchInteraction = interactionFor(spec.matchId);
+    const matchTextChat = textChatFor(spec.matchId);
+    /** Routes a channel by label to its session (M6.1); unknown labels are closed. */
+    const attachByLabel = (channel: RTCDataChannel): void => {
+      if (channel.label === CHAT_CHANNEL_LABEL) matchTextChat.attach(channel);
+      else if (channel.label === INTERACTION_CHANNEL_LABEL) matchInteraction.attach(channel);
+      else closeDataChannel(channel);
+    };
     // The Offerer reports its channel synchronously inside `createPeer`, before `peer` is
     // assigned and while `isCurrent()` is still false. Such a channel is held here, tied to
     // this `token`, and attached right after `peer` is assigned.
     let creating = true;
-    let earlyChannel: RTCDataChannel | null = null;
+    // One held channel per label (M6.1: the Interaction_Channel and the Chat_Channel).
+    const earlyChannels = new Map<string, RTCDataChannel>();
     let session: PeerSession;
     try {
       session = createPeer({
@@ -560,15 +602,16 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         },
         onDataChannel: (channel) => {
           if (creating && token === peerToken && !disposed) {
-            if (earlyChannel !== null && earlyChannel !== channel) closeDataChannel(earlyChannel);
-            earlyChannel = channel;
+            const held = earlyChannels.get(channel.label);
+            if (held !== undefined && held !== channel) closeDataChannel(held);
+            earlyChannels.set(channel.label, channel);
             return;
           }
           if (!isCurrent()) {
             closeDataChannel(channel);
             return;
           }
-          matchInteraction.attach(channel);
+          attachByLabel(channel);
         },
         ...(diagnostics !== undefined ? { diagnostics } : {}),
         ...(disableDataChannel ? { disableDataChannel } : {}),
@@ -576,8 +619,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     } catch {
       creating = false;
       note({ kind: 'failure', reason: 'negotiation-error' });
-      if (earlyChannel !== null) closeDataChannel(earlyChannel);
-      earlyChannel = null;
+      for (const held of earlyChannels.values()) closeDataChannel(held);
+      earlyChannels.clear();
       // WebRTC unavailable or the configuration was refused: the machine ends the Match.
       queue.push({
         type: 'peer',
@@ -589,17 +632,23 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     }
     creating = false;
     peer = { token, session };
-    const buffered: RTCDataChannel | null = earlyChannel;
-    earlyChannel = null;
-    if (buffered !== null) {
-      if (isCurrent()) matchInteraction.attach(buffered);
-      else closeDataChannel(buffered);
-    } else if (spec.role === 'offerer' || !dataChannelSupported() || options.disableDataChannel === true) {
-      // The Offerer reports its channel during `createPeer`; none means it is missing or
-      // was refused. Video chat continues without the Interaction_Channel (R7.5). The
-      // diagnostics A/B switch uses the same path for both roles.
-      matchInteraction.attach(null);
+    const noChannelExpected = spec.role === 'offerer' || !dataChannelSupported() || options.disableDataChannel === true;
+    for (const [label, target] of [
+      [INTERACTION_CHANNEL_LABEL, matchInteraction],
+      [CHAT_CHANNEL_LABEL, matchTextChat],
+    ] as const) {
+      const buffered = earlyChannels.get(label) ?? null;
+      if (buffered !== null) {
+        if (isCurrent()) target.attach(buffered);
+        else closeDataChannel(buffered);
+      } else if (noChannelExpected) {
+        // The Offerer reports its channels during `createPeer`; a missing one was refused.
+        // Video chat continues without it (R7.5); the diagnostics A/B switch uses the
+        // same path for both roles.
+        target.attach(null);
+      }
     }
+    earlyChannels.clear();
     void session.start().catch(() => undefined);
   }
 
@@ -619,8 +668,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     if (active === null) return;
     peer = null;
     media.detach(active.session.matchId);
-    // Remove the channel handlers and close the channel before the connection (R1.4, R1.5).
+    // Remove the channel handlers and close the channels before the connection (R1.4, R1.5).
+    // The text chat history stays for a rebuild within the same Match (M6.1).
     interaction?.detach();
+    textChat?.detach();
     try {
       active.session.close();
     } finally {
@@ -758,6 +809,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       if (disposed) return false;
       return interaction?.throwFireball() ?? false;
     },
+    sendChatMessage(text) {
+      if (disposed || textChat === null || state.match === null || textChatMatchId !== state.match.matchId) return 'not-open';
+      return textChat.send(text);
+    },
     throwFireballLocal() {
       if (disposed || state.kind === 'connected' || localFlight !== null) return false;
       if ((interaction?.snapshot.outgoing ?? null) !== null) return false;
@@ -778,6 +833,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       // Release the peer while listeners can still see the Remote_Video cleared.
       closeActivePeer();
       disposeInteraction();
+      disposeTextChat();
       disposed = true;
       queue.length = 0;
       for (const name of [...timerHandles.keys()]) cancelTimer(name);

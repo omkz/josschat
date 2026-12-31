@@ -16,6 +16,8 @@
   the Login_View; every chat control is unavailable.
 -->
 <script lang="ts">
+  import ChatPanel from './ChatPanel.svelte';
+  import { IDLE_TEXT_CHAT } from '../../engines/rtc/textChat';
   import FaceFilterPicker from '../playground/FaceFilterPicker.svelte';
   import { DEFAULT_FACE_FILTER, describeFaceFilterStatus, type FaceFilterId } from '../playground/faceFilters';
   import { tick, untrack, type Snippet } from 'svelte';
@@ -184,6 +186,7 @@
       },
       announcement: null,
       interaction: IDLE_INTERACTION,
+      textChat: IDLE_TEXT_CHAT,
     };
   }
 
@@ -457,7 +460,7 @@
     </p>
     <p class="visually-hidden" role="alert" aria-atomic="true" data-testid="chat-announcer-assertive">{assertiveText}</p>
 
-    <div class="stage" bind:this={stageEl}>
+    <div class="stage" class:with-chat={!guest} bind:this={stageEl}>
       <div class="cell" bind:this={remoteCellEl}>
         <RemoteVideo
           controller={remoteSource}
@@ -527,6 +530,11 @@
           {/if}
         </div>
       </section>
+      {#if !guest && lobby.controller !== null}
+        {@const chatController = lobby.controller}
+        <!-- Text chat beside the video (M6.1), Tester_Mode only. -->
+        <ChatPanel chat={ui.textChat} inMatch={ui.inMatch} onsend={(text) => chatController.sendChatMessage(text)} />
+      {/if}
 
       <!--
         Cross_Screen_Animation (M3.1 R5.1, R5.3): drawn above the stage, outside
@@ -736,10 +744,19 @@
     border-radius: var(--panel-radius);
   }
 
+  /* Text chat (M6.1): below the panels in portrait. */
+  .stage.with-chat {
+    grid-template-rows: repeat(2, minmax(0, 1fr)) minmax(8rem, 0.6fr);
+  }
   /* Landscape (width >= height): panels side by side, Remote_Panel left; settings as a right side panel. */
   @media (min-aspect-ratio: 1/1) {
     .stage {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: minmax(0, 1fr);
+    }
+    /* Text chat (M6.1): a column beside the video. */
+    .stage.with-chat {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) min(20rem, 26vw);
       grid-template-rows: minmax(0, 1fr);
     }
 

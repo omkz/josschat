@@ -75,6 +75,9 @@ export default defineConfig({
       // and fake microphone, never a real device (Requirement 17.8).
       name: 'm2-two-browser-mock-media',
       testMatch: 'm2/**/*.spec.ts',
+      // One worker: every M2 spec shares the API_Server's matchmaking queue, so
+      // parallel specs could match each other's testers.
+      workers: 1,
       use: {
         ...devices['Desktop Chrome'],
         channel: 'chromium',

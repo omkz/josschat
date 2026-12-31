@@ -22,6 +22,7 @@ Text chat mirrors the M3.1 Interaction_Channel: a shared protocol, a per-Match s
 - **Rate limit:** 5 messages per 5 s (PROVISIONAL), one ring each way.
 - **Snapshot:** `{ status, messages }`, keeping the last 200 messages as `{ id, from: "self" | "partner", text }`.
 - **Lifetime:** one session per Match, so messages, ids and rate rings start empty on a Match change (Requirements 3.1, 3.3). A successful reconnect within the same Match rebuilds the Peer_Connection but keeps the session: `detach` the old channel, `attach` the new one, and the history stays.
+- **Reconnects:** an ICE restart keeps the Peer_Connection and its channel, so nothing changes. A peer rebuild delivers a new channel to the same session. Duplicate and order checks on `messageId` apply per attached channel and restart on each `attach`. A partner who reloaded the page and rejoined the same Match starts a fresh `messageId` sequence on the new channel, and its first messages are accepted. A reliable, ordered channel never duplicates, so this loses no protection.
 - **Late events:** `detach` and `dispose` remove the channel handlers and bump a generation. Messages, `open` or `close` events and callbacks from an older channel or a disposed session are ignored, and messages with another `matchId` are dropped.
 - **Privacy:** text is never logged.
 

@@ -5,6 +5,7 @@
  */
 import { vi } from 'vitest';
 import { IDLE_INTERACTION, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
+import { IDLE_TEXT_CHAT } from '../../engines/rtc/textChat';
 import type { ChatControls } from '../../engines/rtc/chatMachine';
 import type { RtcDiagnostics } from '../../engines/rtc/diagnostics';
 import type { OrchestratorSnapshot } from '../playground/orchestrator';
@@ -36,6 +37,7 @@ export function uiState(overrides: Partial<ChatUiState> = {}): ChatUiState {
     media: { active: false, mic: 'off', micError: null, muted: false, cameraOff: false, videoSource: 'none', matchId: null },
     announcement: null,
     interaction: IDLE_INTERACTION,
+    textChat: IDLE_TEXT_CHAT,
     ...overrides,
   };
 }
@@ -78,6 +80,7 @@ export function mockLobby(
     setCameraOff: vi.fn(async () => ({ applied: true, elapsedMs: 0 })),
     retryMic: vi.fn(async () => {}),
     throwFireball: vi.fn(() => false),
+    sendChatMessage: vi.fn(() => 'sent' as const),
     throwFireballLocal: vi.fn(() => false),
     dispose: vi.fn(),
     publish(state: ChatUiState) {

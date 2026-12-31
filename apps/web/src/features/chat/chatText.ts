@@ -158,3 +158,35 @@ export function formatElapsed(ms: number): string {
   const seconds = total % 60;
   return `${minutes}:${seconds.toString().padStart(2, '0')}`;
 }
+
+/** Text chat panel (M6.1). */
+export const TEXT_CHAT_TEXT = Object.freeze({
+  HEADING: 'Chat',
+  LIST_LABEL: 'Chat messages',
+  INPUT_LABEL: 'Message',
+  SELF: 'You',
+  PARTNER: 'Partner',
+  EMPTY: 'No messages yet.',
+  NO_MATCH: 'Chat opens when you are connected to a partner.',
+  WAITING: 'Connecting chat.',
+  UNSUPPORTED: 'Chat is not available in this browser.',
+  CLOSED: 'Chat is disconnected.',
+  RATE_LIMITED: 'Slow down: wait a moment before sending again.',
+  FAILED: 'Message not sent. Try again.',
+  NOT_OPEN: 'Chat is not connected. Your message was kept.',
+});
+
+/** Why the chat input is disabled, or `null` while it can be used. */
+export function chatInputBlockedReason(inMatch: boolean, status: 'unsupported' | 'waiting' | 'open' | 'closed'): string | null {
+  if (!inMatch) return TEXT_CHAT_TEXT.NO_MATCH;
+  switch (status) {
+    case 'open':
+      return null;
+    case 'unsupported':
+      return TEXT_CHAT_TEXT.UNSUPPORTED;
+    case 'closed':
+      return TEXT_CHAT_TEXT.CLOSED;
+    default:
+      return TEXT_CHAT_TEXT.WAITING;
+  }
+}

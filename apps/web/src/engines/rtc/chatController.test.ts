@@ -2,7 +2,15 @@
 // timers and fetch are hand-written MOCKS (labelled below); the chat machine and the signal
 // router are the real implementations. No real WebSocket or WebRTC stack is exercised here.
 import { describe, expect, it } from 'vitest';
-import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from '@josschat/shared';
+import {
+  CHAT_CHANNEL_LABEL,
+  CHAT_PROTOCOL_VERSION,
+  INTERACTION_CHANNEL_LABEL,
+  PROTOCOL_VERSION,
+  serializeChatMessage,
+  type ClientMessage,
+  type ServerMessage,
+} from '@josschat/shared';
 import { CHAT_TEXT } from './chatMachine';
 import {
   createChatController,
@@ -161,7 +169,10 @@ function mockTimers() {
 
 /** MOCK RTCDataChannel: starts `connecting`; the test fires `open`. */
 class MockDataChannel {
+  // M6.1: channels are routed by label; the default is the Interaction_Channel.
+  constructor(readonly label: string = INTERACTION_CHANNEL_LABEL) {}
   readyState: RTCDataChannelState = 'connecting';
+  readonly sent: string[] = [];
   bufferedAmount = 0;
   bufferedAmountLowThreshold = 0;
   closeCalls = 0;
@@ -173,7 +184,12 @@ class MockDataChannel {
   removeEventListener(type: string, listener: (event: Event) => void) {
     this.listeners.get(type)?.delete(listener);
   }
-  send() {}
+  send(data?: string) {
+    if (typeof data === 'string') this.sent.push(data);
+  }
+  deliver(data: string) {
+    for (const listener of [...(this.listeners.get('message') ?? [])]) listener({ data } as MessageEvent);
+  }
   close() {
     this.closeCalls += 1;
     this.readyState = 'closed';
@@ -440,6 +456,7 @@ describe('chatController', () => {
         'privacyMode',
         'relayAvailable',
         'searchElapsedMs',
+        'textChat',
       ].sort(),
     );
   });
@@ -591,5 +608,93 @@ describe('chatController diagnostics and disableDataChannel', () => {
     signaling.receive(matched(MATCH_A));
     nth(sessions, 0).emitState({ kind: 'failed', reason: 'ice-failed' });
     expect(diagnostics.snapshot().lastFailure).toBe('ice-failed');
+  });
+});
+
+
+describe('chat controller text chat (M6.1)', () => {
+  const chatFrame = (matchId: string, messageId: number, text: string) =>
+    serializeChatMessage({ v: CHAT_PROTOCOL_VERSION, type: 'chat', matchId, messageId, text });
+
+  /** Every new peer reports one Interaction_Channel and one Chat_Channel during `createPeer`. */
+  function chatSetup() {
+    const chats: MockDataChannel[] = [];
+    const interactions: MockDataChannel[] = [];
+    // The Interaction_Channel is reported inside `createPeer`; tests report the Chat_Channel after.
+    const harness = setup(undefined, () => {
+      const channel = new MockDataChannel(INTERACTION_CHANNEL_LABEL);
+      interactions.push(channel);
+      return channel;
+    });
+    return { ...harness, chats, interactions };
+  }
+
+  function reportChat(session: { options: { onDataChannel?: (c: RTCDataChannel) => void } }, chats: MockDataChannel[]) {
+    const channel = new MockDataChannel(CHAT_CHANNEL_LABEL);
+    chats.push(channel);
+    session.options.onDataChannel?.(channel.asChannel());
+    return channel;
+  }
+
+  it('routes the Chat_Channel by label, sends and receives, and keeps the Fireball channel', () => {
+    const { controller, signaling, sessions, chats, interactions } = chatSetup();
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    const session = nth(sessions, 0);
+    session.emitState({ kind: 'connected' });
+    const chat = reportChat(session, chats);
+    expect(controller.sendChatMessage('hi')).toBe('not-open');
+    chat.open();
+    nth(interactions, 0).open();
+    expect(controller.snapshot.textChat.status).toBe('open');
+    expect(controller.sendChatMessage('hi 👋')).toBe('sent');
+    expect(JSON.parse(chat.sent[0]!).text).toBe('hi 👋');
+    chat.deliver(chatFrame(MATCH_A, 1, 'hello'));
+    expect(controller.snapshot.textChat.messages.map((m) => `${m.from}:${m.text}`)).toEqual(['self:hi 👋', 'partner:hello']);
+    expect(controller.snapshot.interaction.available).toBe(true);
+    expect(controller.throwFireball()).toBe(true);
+  });
+
+  it('keeps the history on a peer rebuild within the Match and accepts a restarted messageId sequence', () => {
+    const { controller, signaling, sessions, chats } = chatSetup();
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    nth(sessions, 0).emitState({ kind: 'connected' });
+    const first = reportChat(nth(sessions, 0), chats);
+    first.open();
+    first.deliver(chatFrame(MATCH_A, 1, 'before'));
+    first.deliver(chatFrame(MATCH_A, 2, 'before 2'));
+    signaling.emitStatus({ kind: 'reconnecting', attempt: 1, delayMs: 1000, code: 1006 });
+    signaling.emitStatus({ kind: 'connecting', attempt: 1 });
+    signaling.receive({ v, type: 'hello', relayAvailable: false, state: { kind: 'resumable', matchId: MATCH_A, role: 'offerer' } });
+    signaling.receive({ v, type: 'match-resumed', matchId: MATCH_A, gen: 2, role: 'offerer', iceConfig: ICE, privacyMode: false, renegotiate: 'fresh' });
+    expect(first.closeCalls).toBe(1);
+    const rebuilt = reportChat(nth(sessions, 1), chats);
+    rebuilt.open();
+    // The partner reloaded and restarted at messageId 1 on the new channel.
+    rebuilt.deliver(chatFrame(MATCH_A, 1, 'after reload'));
+    expect(controller.snapshot.textChat.messages.map((m) => m.text)).toEqual(['before', 'before 2', 'after reload']);
+    // A late message on the old channel is ignored.
+    first.deliver(chatFrame(MATCH_A, 3, 'late'));
+    expect(controller.snapshot.textChat.messages).toHaveLength(3);
+  });
+
+  it('clears the history when the Match ends and ignores late messages from it', () => {
+    const { controller, signaling, sessions, chats } = chatSetup();
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    nth(sessions, 0).emitState({ kind: 'connected' });
+    const old = reportChat(nth(sessions, 0), chats);
+    old.open();
+    old.deliver(chatFrame(MATCH_A, 1, 'from A'));
+    expect(controller.snapshot.textChat.messages).toHaveLength(1);
+    signaling.receive({ v, type: 'partner-left', matchId: MATCH_A });
+    expect(controller.snapshot.textChat.messages).toHaveLength(0);
+    expect(controller.sendChatMessage('anyone?')).toBe('not-open');
+    signaling.receive(matched(MATCH_B));
+    nth(sessions, 1).emitState({ kind: 'connected' });
+    old.deliver(chatFrame(MATCH_A, 2, 'late from A'));
+    expect(controller.snapshot.textChat.messages).toHaveLength(0);
+    expect(controller.snapshot.textChat.matchId).toBe(MATCH_B);
   });
 });
