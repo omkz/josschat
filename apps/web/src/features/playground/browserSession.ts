@@ -16,9 +16,11 @@ import { createRenderEngine, type RenderEngine } from '../../engines/render/rend
 import { createGhostVisual } from '../../engines/render/effects/ghostVisual';
 import { createFireballVisual } from '../../engines/render/effects/fireballVisual';
 import { createShieldVisual } from '../../engines/render/effects/shieldVisual';
+import { createSunglassesVisual } from '../../engines/render/effects/sunglassesVisual';
 import { createPlaygroundOrchestrator, type ComboHook } from './orchestrator';
 import type { ActiveEffectId } from './effects';
 import { createEffectVisualSwitcher } from './effectVisuals';
+import type { FaceFilterId } from './faceFilters';
 import { createPlaygroundSession, type PlaygroundSession, type PlaygroundSessionView } from './playgroundSession';
 import { createReducedMotionSource, matchReducedMotion } from './reducedMotion';
 import { observeLongTasks, type LongTaskObserverConstructor } from './longTaskObserver';
@@ -36,6 +38,8 @@ export interface BrowserSessionOptions {
   readonly trackingEnabled?: boolean;
   /** Gesture_Mode release hook (M3.2 Requirement 3); absent for local-only releases. */
   readonly combo?: ComboHook;
+  /** Initial Face_Filter (M5.1). Defaults to Off. */
+  readonly faceFilter?: FaceFilterId;
 }
 
 export interface BrowserSession {
@@ -64,6 +68,14 @@ export function createBrowserPlaygroundSession(options: BrowserSessionOptions): 
     },
     options.onVisualsError,
   );
+  // Face_Filter visuals (M5.1): isolated, so a failing filter reports through the
+  // orchestrator's filter error, never through `onVisualsError` or the render error state.
+  const filterVisuals = createEffectVisualSwitcher<FaceFilterId>(
+    render,
+    { off: [], sunglasses: [() => createSunglassesVisual()] },
+    (cause) => orchestrator.reportFaceFilterError(cause),
+    { isolate: true },
+  );
   const orchestrator = createPlaygroundOrchestrator({
     tracking,
     render,
@@ -78,6 +90,8 @@ export function createBrowserPlaygroundSession(options: BrowserSessionOptions): 
     visuals,
     trackingEnabled: options.trackingEnabled,
     combo: options.combo,
+    faceFilter: options.faceFilter,
+    filterVisuals,
   });
   // Long Tasks for the Diagnostics_Collector (M4.3 R1.2); disconnected when the orchestrator is disposed.
   const stopLongTasks = observeLongTasks(

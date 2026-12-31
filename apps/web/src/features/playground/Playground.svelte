@@ -23,6 +23,8 @@
   import { DEFAULT_ACTIVE_EFFECT, type ActiveEffectId } from './effects';
   import { createBrowserPlaygroundSession } from './browserSession';
   import EffectPicker from './EffectPicker.svelte';
+  import FaceFilterPicker from './FaceFilterPicker.svelte';
+  import { describeFaceFilterStatus, type FaceFilterId } from './faceFilters';
   import FallbackControls from './FallbackControls.svelte';
   import GestureHint from './GestureHint.svelte';
   import {
@@ -284,6 +286,14 @@
     session.dispatchFallback(id);
   }
 
+  function selectFaceFilter(filter: FaceFilterId): void {
+    session.selectFaceFilter(filter);
+  }
+
+  function retryFaceFilter(): void {
+    session.retryFaceFilter();
+  }
+
   function retryTracking(): void {
     session.retryTracking();
     void keepFocus();
@@ -368,6 +378,15 @@
     <section class="panel" aria-labelledby="effect-heading">
       <h2 id="effect-heading">Effect</h2>
       <EffectPicker activeEffect={loop.activeEffect} onselect={selectEffect} />
+    </section>
+    <section class="panel" aria-labelledby="face-filter-heading">
+      <h2 id="face-filter-heading">Face filter</h2>
+      <FaceFilterPicker
+        faceFilter={loop.faceFilter}
+        status={describeFaceFilterStatus(loop)}
+        onselect={selectFaceFilter}
+        onretry={retryFaceFilter}
+      />
     </section>
 
     <section class="panel" aria-labelledby="gesture-mode-heading">

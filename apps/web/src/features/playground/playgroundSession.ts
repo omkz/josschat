@@ -57,6 +57,7 @@
  * listeners before building on the new canvas, and re-initializes the
  * registered Effect visuals.
  */
+import type { FaceFilterId } from "./faceFilters";
 import type { CameraController, CameraError, CameraState } from "../../engines/camera/cameraController";
 import {
   readCameraSettings,
@@ -93,6 +94,8 @@ export interface PlaygroundSessionEngines {
     | "dispatchFallback"
     | "retryTracking"
     | "setTrackingEnabled"
+    | "setFaceFilter"
+    | "retryFaceFilter"
     | "resetCombo"
     | "dispose"
   > &
@@ -159,6 +162,10 @@ export interface PlaygroundSession {
   selectEffect(effect: ActiveEffectId): void;
   /** Gesture_Tracking_Setting (M3.2 Requirement 7); see `PlaygroundOrchestrator.setTrackingEnabled`. */
   setTrackingEnabled(enabled: boolean): void;
+  /** Face_Filter selection (M5.1); see `PlaygroundOrchestrator.setFaceFilter`. */
+  selectFaceFilter(filter: FaceFilterId): void;
+  /** Retry after a Face_Filter error, with the same filter (M5.1); returns whether a retry started. */
+  retryFaceFilter(): boolean;
   /** Combo_Reset in Gesture_Mode (M3.2 Requirement 6.2); no-op otherwise. */
   resetCombo(): void;
   /** Fallback_Control activation; returns whether the Action_Reducer accepted it (Requirement 11.7). */
@@ -309,6 +316,14 @@ export function createPlaygroundSession(options: PlaygroundSessionOptions): Play
       orchestrator.setTrackingEnabled(enabled);
     },
 
+    selectFaceFilter(filter) {
+      if (disposed) return;
+      orchestrator.setFaceFilter(filter);
+    },
+    retryFaceFilter() {
+      if (disposed) return false;
+      return orchestrator.retryFaceFilter();
+    },
     resetCombo() {
       if (disposed) return;
       orchestrator.resetCombo();

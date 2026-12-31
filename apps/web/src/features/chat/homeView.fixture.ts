@@ -100,6 +100,8 @@ export function mockLobby(
     stopCamera: vi.fn(),
     selectEffect: vi.fn(),
     setTrackingEnabled: vi.fn(),
+    selectFaceFilter: vi.fn(),
+    retryFaceFilter: vi.fn(() => true),
     resetCombo: vi.fn(),
     dispatchFallback: vi.fn(),
     retryTracking: vi.fn(),

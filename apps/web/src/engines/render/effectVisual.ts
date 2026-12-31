@@ -32,6 +32,9 @@ import type { EffectQuality } from "./renderEngine";
 /** Effect ids as the effect picker names them. */
 export type RenderEffectId = "ghost" | "spell" | "gesture";
 
+/** Face_Filter ids with a visual (M5.1); "off" has none. */
+export type RenderFaceFilterId = "sunglasses";
+
 /** Smoothed landmark in normalized, unmirrored landmark space. */
 export interface RenderLandmark {
   readonly x: number;
@@ -62,6 +65,8 @@ export interface RenderInput {
   readonly ghost: GhostContext | null;
   readonly fireball: FireballContext | null;
   readonly shield: ShieldContext | null;
+  /** Active Face_Filter (M5.1), `null` or absent when the filter is Off. */
+  readonly faceFilter?: RenderFaceFilterId | null;
 }
 
 /**

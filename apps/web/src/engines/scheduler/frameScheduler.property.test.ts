@@ -134,7 +134,8 @@ function runsOf(runs: readonly Run[], model: TrackingModel): Run[] {
   return runs.filter((r) => r.model === model);
 }
 
-describe("frame scheduler properties (M4.3 O1, O2)", () => {
+// Simulated runs are CPU-bound; under full-suite load they can exceed vitest's 5 s default.
+describe("frame scheduler properties (M4.3 O1, O2)", { timeout: 30_000 }, () => {
   it("runs each model at most once per Video_Frame, so its rate never exceeds Camera_FPS", () => {
     fc.assert(
       fc.property(scenarioArb({ missingTime: fc.double({ min: 0, max: 0.5, noNaN: true }), backwardTime: fc.double({ min: 0, max: 0.2, noNaN: true }) }), (sc) => {

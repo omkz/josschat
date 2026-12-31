@@ -198,7 +198,8 @@ describe('Home_Effect Gesture_Mode default', () => {
   function expectGestureSelected(): void {
     openSettings();
     // The Effects picker is gone from Home: no radios, and no gesture or combo instructions (M3.2 R1.6).
-    expect(document.querySelector('input[type="radio"]')).toBeNull();
+    // No effect picker; the Face_Filter picker (M5.1) is a separate radio group.
+    expect(document.querySelector('input[type="radio"][name="active-effect"]')).toBeNull();
     expect(document.querySelector('#gesture-hint-heading')).toBeNull();
   }
 
@@ -401,5 +402,39 @@ describe('RTC diagnostics panel', () => {
     expect(document.activeElement).toBe(textarea);
     expect(textarea?.selectionStart).toBe(0);
     expect(textarea?.selectionEnd).toBe(textarea?.value.length);
+  });
+});
+
+
+describe("Home Face_Filter picker (M5.1 Decision 4)", () => {
+  it("offers Off and Sunglasses in Settings and sends the selection to the session", () => {
+    const { lobby } = setup({ faceFilter: "off", faceFilterError: false });
+    openSettings();
+    const radios = [...document.querySelectorAll<HTMLInputElement>('input[type="radio"][name="face-filter"]')];
+    expect(radios.map((r) => r.value)).toEqual(["off", "sunglasses"]);
+    expect(radios[0]!.checked).toBe(true);
+    radios[1]!.click();
+    flushSync();
+    expect(lobby.playground.selectFaceFilter).toHaveBeenCalledWith("sunglasses");
+  });
+
+  it("is offered to guests too, and passes the page-session selection to a new session", () => {
+    const { createLobby } = setup({ faceFilter: "off", faceFilterError: false });
+    expect(createLobby.mock.calls[0]?.[0]).toMatchObject({ faceFilter: "off" });
+    unmount(mounted!);
+    mounted = null;
+    setupGuest({ loop: { faceFilter: "sunglasses", faceFilterError: false } });
+    openSettings();
+    const checked = document.querySelector<HTMLInputElement>('input[name="face-filter"]:checked');
+    expect(checked?.value).toBe("sunglasses");
+  });
+
+  it("shows the filter error with a retry that keeps the same filter", () => {
+    const { lobby } = setup({ phase: "running", faceFilter: "sunglasses", faceFilterError: true, models: "ready", failedModels: [] });
+    openSettings();
+    expect(document.querySelector('[data-testid="face-filter-status"]')?.textContent).toContain("could not be shown");
+    buttonNamed("Retry face filter").click();
+    expect(lobby.playground.retryFaceFilter).toHaveBeenCalledTimes(1);
+    expect(lobby.playground.selectFaceFilter).not.toHaveBeenCalled();
   });
 });

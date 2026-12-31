@@ -201,6 +201,7 @@ import {
 } from "../../engines/tracking/trackingEngine";
 import type { NormalizedPoint } from "../../engines/tracking/types";
 import { DEFAULT_ACTIVE_EFFECT, EFFECT_DEFINITIONS, type ActiveEffectId } from "./effects";
+import { DEFAULT_FACE_FILTER, isFaceFilterId, type FaceFilterId } from "./faceFilters";
 import {
   applyFallback,
   effectStateNames,
@@ -310,6 +311,10 @@ export interface OrchestratorSnapshot {
   readonly fallback: readonly FallbackValidity[];
   /** The Gesture_Tracking_Setting (M3.2 Requirement 7). Replaced only by `setTrackingEnabled`. */
   readonly trackingEnabled: boolean;
+  /** Active Face_Filter (M5.1). Replaced only by `setFaceFilter`. */
+  readonly faceFilter: FaceFilterId;
+  /** True after the filter visual failed (M5.1 failure isolation); cleared by a retry or a new selection. */
+  readonly faceFilterError: boolean;
 }
 
 /** A held Quality_Tier, or automatic mode. */
@@ -390,6 +395,15 @@ export interface PlaygroundOrchestratorOptions {
    * through `setTrackingEnabled`.
    */
   readonly trackingEnabled?: boolean;
+  /** Initial Face_Filter (M5.1). Defaults to Off. */
+  readonly faceFilter?: FaceFilterId;
+  /**
+   * Face_Filter visuals (M5.1): the filter switcher, created with `isolate`.
+   * Activated with the selected filter while a camera loop exists and with
+   * "off" otherwise, because a camera stop keeps the Render_Engine and its
+   * resources. Disposed with the orchestrator.
+   */
+  readonly filterVisuals?: { activate(filter: FaceFilterId): void; dispose?(): void };
 }
 
 /**
@@ -538,6 +552,17 @@ export interface PlaygroundOrchestrator {
    * ever set, so the cost is one null check per tick.
    */
   setFrameTap(tap: FrameTap | null): void;
+  /**
+   * Selects the Face_Filter (M5.1). Loads face tracking only (never hand)
+   * while a filter is active, and releases it when no effect needs it. Never
+   * touches the camera, the Render_Engine lifecycle or the chat. Selecting
+   * the current filter after a filter error is a retry.
+   */
+  setFaceFilter(filter: FaceFilterId): void;
+  /** Retries the current Face_Filter: re-creates its visual and retries a failed model load. */
+  retryFaceFilter(): boolean;
+  /** Called by the isolated filter switcher when a filter visual failed. */
+  reportFaceFilterError(cause: unknown): void;
   /** Cancels the frame and turns every method into a no-op. Does not dispose the engines. */
   dispose(): void;
 }
@@ -650,6 +675,7 @@ interface MutableRenderInput {
   ghost: GhostContext | null;
   fireball: FireballContext | null;
   shield: ShieldContext | null;
+  faceFilter: Exclude<FaceFilterId, "off"> | null;
 }
 
 /** The engines take null for "no effect" (M2.5 Requirement 8.2). */
@@ -662,6 +688,7 @@ const NO_MODELS: readonly TrackingModel[] = Object.freeze([]);
 const MODEL_ORDER: readonly TrackingModel[] = Object.freeze(["face", "hand"]);
 const HAND_ONLY: readonly TrackingModel[] = Object.freeze(["hand"]);
 const FACE_AND_HAND: readonly TrackingModel[] = MODEL_ORDER;
+const FACE_ONLY: readonly TrackingModel[] = Object.freeze(["face"]);
 
 /**
  * Models named by a load rejection, in `"face"`, `"hand"` order. Falls back to
@@ -720,6 +747,15 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   let summonBlocked = false;
   // Gesture_Tracking_Setting (Requirement 7). The single gate of `loadModels`.
   let trackingEnabled = options.trackingEnabled ?? true;
+  // Face_Filter (M5.1): independent of the Active_Effect and of gesture tracking.
+  let faceFilter: FaceFilterId = options.faceFilter ?? DEFAULT_FACE_FILTER;
+  const filterVisuals = options.filterVisuals;
+  const engineFilterOf = (filter: FaceFilterId): Exclude<FaceFilterId, "off"> | null => (filter === "off" ? null : filter);
+  /** Adds the face model while a Face_Filter is active; never adds the hand model. */
+  function withFilterFace(models: readonly TrackingModel[]): readonly TrackingModel[] {
+    if (faceFilter === "off" || models.includes("face")) return models;
+    return models.includes("hand") ? FACE_AND_HAND : FACE_ONLY;
+  }
   // Gesture_Mode: the first Ghost transform of the Camera_Session warmed the
   // Face_Model; it stays loaded until `stop`, tracking off or leaving Gesture_Mode.
   let faceWarm = false;
@@ -730,9 +766,9 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
    * hand; `EFFECT_MODELS` for the other effects.
    */
   function loadedModelList(): readonly TrackingModel[] {
-    if (!trackingEnabled) return NO_MODELS;
-    if (activeEffect === "gesture") return faceWarm ? FACE_AND_HAND : HAND_ONLY;
-    return EFFECT_MODELS[activeEffect];
+    if (!trackingEnabled) return withFilterFace(NO_MODELS);
+    if (activeEffect === "gesture") return withFilterFace(faceWarm ? FACE_AND_HAND : HAND_ONLY);
+    return withFilterFace(EFFECT_MODELS[activeEffect]);
   }
 
   /**
@@ -741,9 +777,10 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
    * transformed (Requirement 4.7).
    */
   function inferenceModelList(): readonly TrackingModel[] {
-    if (trackingFailed || !trackingEnabled) return NO_MODELS;
-    if (activeEffect === "gesture") return effects.ghost.state === "transformed" ? FACE_AND_HAND : HAND_ONLY;
-    return EFFECT_MODELS[activeEffect];
+    if (trackingFailed) return NO_MODELS;
+    if (!trackingEnabled) return withFilterFace(NO_MODELS);
+    if (activeEffect === "gesture") return withFilterFace(effects.ghost.state === "transformed" ? FACE_AND_HAND : HAND_ONLY);
+    return withFilterFace(EFFECT_MODELS[activeEffect]);
   }
 
   /**
@@ -816,8 +853,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     ghost: null,
     fireball: null,
     shield: null,
+    faceFilter: engineFilterOf(faceFilter),
   };
-
   let snapshot: OrchestratorSnapshot = Object.freeze({
     phase: "idle",
     activeEffect,
@@ -834,6 +871,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     effectStates: effectStateNames(effects),
     fallback: evaluateFallbackValidity(activeEffect, effects, effectNow()),
     trackingEnabled,
+    faceFilter,
+    faceFilterError: false,
   });
 
   // Inputs of the last fallback evaluation; re-evaluated only when one changes.
@@ -995,7 +1034,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
    * so no model loads then (Requirements 7.2, 7.8).
    */
   function loadModels(): void {
-    if (!trackingEnabled) return;
+    // Tracking off loads nothing, except the face model for an active Face_Filter (M5.1 Decision 3).
+    if (!trackingEnabled && faceFilter === "off") return;
     const generation = ++loadGeneration;
     const required = loadedModelList();
     const before = new Set(tracking.getLoadedModels());
@@ -1086,6 +1126,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       renderInput.fireball = null;
     }
     renderInput.shield = activeEffect === "spell" ? effects.shield : null;
+    renderInput.faceFilter = engineFilterOf(faceFilter);
     return renderInput;
   }
 
@@ -1180,7 +1221,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
 
     summonBlocked = readSummonBlocked();
     const fireballBefore = effects.fireball.state;
-    if (!trackingFailed && trackingEnabled) {
+    if (!trackingFailed && (trackingEnabled || faceFilter !== "off")) {
       // A throw from `enterTrackingFailed` itself propagates and stops the whole loop.
       if (inference.failed) {
         enterTrackingFailed(inference.cause, now);
@@ -1326,7 +1367,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     requestFrame();
   }
 
-  return {
+  const api: PlaygroundOrchestrator = {
     getSnapshot: () => snapshot,
 
     subscribe(listener) {
@@ -1345,6 +1386,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       appliedTier = null;
       applyQualityTier(effectNow());
       loadModels();
+      // The camera loop exists again: restore the selected filter's visuals (M5.1).
+      filterVisuals?.activate(faceFilter);
       publish({ error: null, pausedNotice: false });
       if (isPageHidden()) {
         enterPaused();
@@ -1373,6 +1416,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       // 15.3). `start` reloads the Active_Effect's models; the WASM fileset
       // stays cached in the Tracking_Engine.
       tracking.setActiveModels(NO_MODELS).then(refreshDelegates, () => undefined);
+      // The Render_Engine keeps its resources across a camera stop, so release the filter's now (M5.1).
+      filterVisuals?.activate("off");
       frameClock.stop();
       video = null;
       const stoppedAt = effectNow();
@@ -1485,9 +1530,10 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         return;
       }
       supersedeLoads();
-      // Closes every task instance now (the release runs before the call's first await).
-      tracking.setActiveModels(NO_MODELS).then(refreshDelegates, () => undefined);
       faceWarm = false;
+      // Closes every task instance now (the release runs before the call's first await). An
+      // active Face_Filter keeps face tracking (M5.1 Decision 3); it is reloaded below.
+      tracking.setActiveModels(faceFilter === "off" ? NO_MODELS : loadedModelList()).then(refreshDelegates, () => undefined);
       stageHands = NO_HANDS;
       stageFace = null;
       const now = effectNow();
@@ -1507,13 +1553,15 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         tracked: false,
         ...effectStatePatch(now),
       });
+      if (faceFilter !== "off" && (phase === "running" || phase === "paused") && !trackingFailed) loadModels();
     },
 
     retryTracking() {
       const phase = snapshot.phase;
       if (phase !== "running" && phase !== "paused") return false;
       // Tracking off loads nothing; turning it on is the way back (Requirement 7.2).
-      if (!trackingEnabled) return false;
+      // An active Face_Filter still loads face tracking (M5.1), so its load can be retried.
+      if (!trackingEnabled && faceFilter === "off") return false;
       if (!trackingFailed && snapshot.models !== "error") return false;
       if (trackingFailed) {
         trackingFailed = false;
@@ -1526,6 +1574,47 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       return true;
     },
 
+    setFaceFilter(next) {
+      const phase = snapshot.phase;
+      if (phase === "disposed" || !isFaceFilterId(next)) return;
+      if (next === faceFilter) {
+        // Re-selecting the failed filter is a retry with the same id.
+        if (snapshot.faceFilterError) api.retryFaceFilter();
+        return;
+      }
+      faceFilter = next;
+      renderInput.faceFilter = engineFilterOf(next);
+      const loop = phase === "running" || phase === "paused";
+      if (loop) filterVisuals?.activate(next);
+      publish({ faceFilter: next, faceFilterError: false });
+      if (!trackingEnabled && next === "off") {
+        // Nothing needs a model any more: release the filter's face model.
+        stageFace = null;
+        releaseUnneededModels();
+        if (loop) publish({ models: "idle", failedModels: NO_MODELS });
+      } else if (!loop || trackingFailed) {
+        releaseUnneededModels();
+      } else {
+        loadModels();
+      }
+    },
+    retryFaceFilter() {
+      const phase = snapshot.phase;
+      if (phase === "disposed" || faceFilter === "off") return false;
+      publish({ faceFilterError: false });
+      if (phase === "running" || phase === "paused") {
+        // A failed visual was unregistered: re-create it under the same id.
+        filterVisuals?.activate("off");
+        filterVisuals?.activate(faceFilter);
+      }
+      if (trackingFailed || snapshot.models === "error") api.retryTracking();
+      return true;
+    },
+    reportFaceFilterError() {
+      // The cause stays with the isolated switcher; it is never logged here.
+      if (snapshot.phase === "disposed" || faceFilter === "off") return;
+      publish({ faceFilterError: true });
+    },
     getEffects: () => effects,
 
     // Read-only view: the write side stays inside the orchestrator.
@@ -1570,9 +1659,11 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       faceWarm = false;
       frameClock.stop();
       frameTap = null;
+      filterVisuals?.dispose?.();
       video = null;
       publish({ phase: "disposed", tracked: false, compositeMayBeFrozen: false, pausedNotice: false });
       listeners.clear();
     },
   };
+  return api;
 }

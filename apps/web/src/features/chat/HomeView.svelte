@@ -16,6 +16,8 @@
   the Login_View; every chat control is unavailable.
 -->
 <script lang="ts">
+  import FaceFilterPicker from '../playground/FaceFilterPicker.svelte';
+  import { DEFAULT_FACE_FILTER, describeFaceFilterStatus, type FaceFilterId } from '../playground/faceFilters';
   import { tick, untrack, type Snippet } from 'svelte';
   import type { CameraError, CameraState } from '../../engines/camera/cameraController';
   import { IDLE_INTERACTION, type ChatController, type ChatUiState } from '../../engines/rtc/chatController';
@@ -97,6 +99,8 @@
    * after the user starts the camera (R7.8).
    */
   let trackingEnabled = $state(defaultGestureTracking());
+  // Face_Filter for the page session (M5.1 Decision 4); a new session starts with it.
+  let faceFilter = $state<FaceFilterId>(DEFAULT_FACE_FILTER);
 
   const guest = untrack(() => mode === 'guest');
 
@@ -113,6 +117,7 @@
       activeEffect,
       // Read at creation time: the initial value, or the current setting on a restore.
       trackingEnabled: untrack(() => trackingEnabled),
+      faceFilter: untrack(() => faceFilter),
       view: {
         onCamera(state, error) {
           cameraState = state;
@@ -248,6 +253,15 @@
   const canRetryMic = $derived(ui.media.active && micError !== null);
   // M3.2 R7.5: model load failure or a tracking tick failure. Chat, video and the Throw_Button do not depend on it.
   const trackingUnavailable = $derived(loop.models === 'error' || loop.error?.component === 'tracking');
+
+  function selectFaceFilter(filter: FaceFilterId): void {
+    faceFilter = filter;
+    lobby.playground.selectFaceFilter(filter);
+  }
+
+  function retryFaceFilter(): void {
+    lobby.playground.retryFaceFilter();
+  }
 
   function toggleTracking(): void {
     trackingEnabled = !trackingEnabled;
@@ -634,6 +648,16 @@
               {GESTURE_TRACKING_UNAVAILABLE}
             </p>
           {/if}
+        </section>
+        <!-- Face_Filter picker (M5.1 Decision 4), in both modes. -->
+        <section class="group" aria-labelledby="face-filter-heading">
+          <h3 id="face-filter-heading">Face filter</h3>
+          <FaceFilterPicker
+            faceFilter={loop.faceFilter}
+            status={describeFaceFilterStatus(loop)}
+            onselect={selectFaceFilter}
+            onretry={retryFaceFilter}
+          />
         </section>
       </section>
     {/if}

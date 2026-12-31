@@ -33,6 +33,7 @@ import {
   type FrameTapSample,
 } from "./orchestrator";
 import type { VideoFrameClock, VideoFrameInfo } from "../../engines/scheduler/videoFrameClock";
+import type { FaceFilterId } from "./faceFilters";
 
 /** Records `request`/`cancel` and runs callbacks only when the test flushes. */
 function createFrames() {
@@ -166,6 +167,7 @@ function createRender(options: { throwOnRender?: () => boolean } = {}) {
     resume: 0,
     renders: [] as { nowMs: number; deltaMs: number }[],
     activeEffects: [] as (string | null)[],
+    faceFilters: [] as (string | null | undefined)[],
     fireballs: [] as (RenderInput["fireball"])[],
     tiers: [] as string[],
   };
@@ -174,6 +176,7 @@ function createRender(options: { throwOnRender?: () => boolean } = {}) {
       if (options.throwOnRender?.()) throw new Error("render failed");
       calls.renders.push({ nowMs: input.nowMs, deltaMs });
       calls.activeEffects.push(input.activeEffect);
+      calls.faceFilters.push(input.faceFilter);
       calls.fireballs.push(input.fireball);
     },
     pause() {
@@ -209,6 +212,8 @@ function setup(
     deferLoads?: boolean;
     videoFrameClock?: VideoFrameClock;
     renderResult?: () => boolean;
+    faceFilter?: FaceFilterId;
+    filterVisuals?: { activate(filter: FaceFilterId): void; dispose?(): void };
   } = {},
 ) {
   let time = 1000;
@@ -232,6 +237,8 @@ function setup(
     combo: options.combo,
     trackingEnabled: options.trackingEnabled,
     videoFrameClock: options.videoFrameClock,
+    faceFilter: options.faceFilter,
+    filterVisuals: options.filterVisuals,
   });
   if (options.renderResult) {
     const record = r.render.render.bind(r.render);
@@ -1609,5 +1616,178 @@ describe("M4.3 frame tap", () => {
     s.orchestrator.setFrameTap({ onTick: () => void (calls += 1) });
     s.frame(20);
     expect(calls).toBe(0);
+  });
+});
+
+
+describe("M5.1 face filters", () => {
+  function filterVisuals() {
+    const activations: FaceFilterId[] = [];
+    let disposed = 0;
+    return {
+      host: {
+        activate: (filter: FaceFilterId) => activations.push(filter),
+        dispose: () => {
+          disposed += 1;
+        },
+      },
+      activations,
+      get disposed() {
+        return disposed;
+      },
+    };
+  }
+
+  /** Models of the last `setActiveModels` call and the models inferred on the next frames. */
+  async function modelsFor(options: Parameters<typeof setup>[0], act?: (s: ReturnType<typeof setup>) => void) {
+    const s = setup(options);
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    act?.(s);
+    await flushPromises();
+    s.tracking.processFrame.length = 0;
+    for (let i = 0; i < 6; i++) s.frame(70);
+    return {
+      s,
+      loaded: [...(s.tracking.setActiveModels.at(-1) ?? [])].sort(),
+      inferred: [...new Set(s.tracking.processFrame)].sort(),
+    };
+  }
+
+  it("leaves today's model lists unchanged while the filter is Off", async () => {
+    const gesture = await modelsFor({ activeEffect: "gesture" });
+    expect(gesture.loaded).toEqual(["hand"]);
+    expect(gesture.inferred).toEqual(["hand"]);
+    const none = await modelsFor({ activeEffect: "none" });
+    expect(none.loaded).toEqual([]);
+    expect(none.inferred).toEqual([]);
+  });
+
+  it("adds only the face model for an active filter, for every effect and with gesture tracking off", async () => {
+    const cases: [Parameters<typeof setup>[0], string[]][] = [
+      [{ activeEffect: "gesture" }, ["face", "hand"]],
+      [{ activeEffect: "spell" }, ["face", "hand"]],
+      [{ activeEffect: "ghost" }, ["face", "hand"]],
+      [{ activeEffect: "none" }, ["face"]],
+      [{ activeEffect: "gesture", trackingEnabled: false }, ["face"]],
+    ];
+    for (const [options, expected] of cases) {
+      const r = await modelsFor({ ...options, faceFilter: "sunglasses" });
+      expect(r.loaded, JSON.stringify(options)).toEqual(expected);
+      expect(r.inferred, JSON.stringify(options)).toEqual(expected);
+    }
+  });
+
+  it("switching the filter at runtime loads and releases the face model, never the hand", async () => {
+    const on = await modelsFor({ activeEffect: "none" }, (s) => s.orchestrator.setFaceFilter("sunglasses"));
+    expect(on.loaded).toEqual(["face"]);
+    expect(on.s.orchestrator.getSnapshot().faceFilter).toBe("sunglasses");
+    on.s.orchestrator.setFaceFilter("off");
+    await flushPromises();
+    expect(on.s.tracking.setActiveModels.at(-1)).toEqual([]);
+    on.s.tracking.processFrame.length = 0;
+    for (let i = 0; i < 4; i++) on.s.frame(70);
+    expect(on.s.tracking.processFrame).toEqual([]);
+    // Same as effect None without a filter: an empty model set reports ready.
+    expect(on.s.orchestrator.getSnapshot().models).toBe("ready");
+
+    const off = await modelsFor({ activeEffect: "gesture", trackingEnabled: false, faceFilter: "sunglasses" }, (s) => s.orchestrator.setFaceFilter("off"));
+    expect(off.loaded).toEqual([]);
+    expect(off.inferred).toEqual([]);
+  });
+
+  it("keeps face tracking for the filter when gesture tracking is turned off", async () => {
+    const r = await modelsFor({ activeEffect: "gesture", faceFilter: "sunglasses" }, (s) => s.orchestrator.setTrackingEnabled(false));
+    expect(r.loaded).toEqual(["face"]);
+    expect(r.inferred).toEqual(["face"]);
+    expect(r.s.orchestrator.getSnapshot().models).toBe("ready");
+  });
+
+  it("passes the filter to the Render_Engine every frame", async () => {
+    const s = setup({ faceFilter: "sunglasses" });
+    s.orchestrator.start(s.video.element);
+    s.frame(20);
+    s.orchestrator.setFaceFilter("off");
+    s.frame(20);
+    expect(s.render.faceFilters).toEqual(["sunglasses", null]);
+  });
+
+  it("releases the filter visuals on camera stop and restores the selection on restart", async () => {
+    const visuals = filterVisuals();
+    const s = setup({ faceFilter: "sunglasses", filterVisuals: visuals.host });
+    // No camera loop yet: nothing is registered.
+    s.orchestrator.setFaceFilter("off");
+    s.orchestrator.setFaceFilter("sunglasses");
+    expect(visuals.activations).toEqual([]);
+    s.orchestrator.start(s.video.element);
+    expect(visuals.activations).toEqual(["sunglasses"]);
+    s.orchestrator.stop();
+    expect(visuals.activations).toEqual(["sunglasses", "off"]);
+    s.orchestrator.start(s.video.element);
+    expect(visuals.activations).toEqual(["sunglasses", "off", "sunglasses"]);
+    s.orchestrator.dispose();
+    expect(visuals.disposed).toBe(1);
+  });
+
+  it("switches during a running loop without touching the loop or the Render_Engine lifecycle", async () => {
+    const visuals = filterVisuals();
+    const s = setup({ filterVisuals: visuals.host });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    const before = { pause: s.render.pause, resume: s.render.resume, requested: s.frames.requested, cancelled: s.frames.cancelled };
+    s.orchestrator.setFaceFilter("sunglasses");
+    s.frame(20);
+    s.orchestrator.setFaceFilter("off");
+    s.frame(20);
+    // `start` registered the current selection (Off) first.
+    expect(visuals.activations).toEqual(["off", "sunglasses", "off"]);
+    expect(s.render.pause).toBe(before.pause);
+    expect(s.render.resume).toBe(before.resume);
+    expect(s.frames.cancelled).toBe(before.cancelled);
+    expect(s.frames.pendingCount).toBe(1);
+    expect(s.orchestrator.getSnapshot().phase).toBe("running");
+  });
+
+  it("isolates a filter failure, and retries with the same filter id", async () => {
+    const visuals = filterVisuals();
+    const s = setup({ faceFilter: "sunglasses", filterVisuals: visuals.host });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.orchestrator.reportFaceFilterError(new Error("visual failed"));
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ faceFilterError: true, phase: "running", error: null });
+    s.frame(20);
+    expect(s.frames.pendingCount).toBe(1);
+    expect(s.orchestrator.retryFaceFilter()).toBe(true);
+    expect(s.orchestrator.getSnapshot().faceFilterError).toBe(false);
+    expect(visuals.activations).toEqual(["sunglasses", "off", "sunglasses"]);
+    // Re-selecting the same id after a failure is a retry too.
+    s.orchestrator.reportFaceFilterError(new Error("again"));
+    s.orchestrator.setFaceFilter("sunglasses");
+    expect(s.orchestrator.getSnapshot().faceFilterError).toBe(false);
+    expect(visuals.activations).toEqual(["sunglasses", "off", "sunglasses", "off", "sunglasses"]);
+    // Re-selecting without a failure changes nothing.
+    s.orchestrator.setFaceFilter("sunglasses");
+    expect(visuals.activations).toHaveLength(5);
+  });
+
+  it("ignores a filter error while the filter is Off, and retrying Off does nothing", () => {
+    const s = setup();
+    s.orchestrator.start(s.video.element);
+    s.orchestrator.reportFaceFilterError(new Error("late"));
+    expect(s.orchestrator.getSnapshot().faceFilterError).toBe(false);
+    expect(s.orchestrator.retryFaceFilter()).toBe(false);
+  });
+
+  it("retries a failed face-model load for the filter, also with gesture tracking off", async () => {
+    let fail = true;
+    const s = setup({ activeEffect: "none", trackingEnabled: false, faceFilter: "sunglasses", failLoad: () => fail });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    expect(s.orchestrator.getSnapshot()).toMatchObject({ models: "error", phase: "running" });
+    fail = false;
+    expect(s.orchestrator.retryFaceFilter()).toBe(true);
+    await flushPromises();
+    expect(s.orchestrator.getSnapshot().models).toBe("ready");
+    expect(s.loadedModels()).toEqual(["face"]);
   });
 });

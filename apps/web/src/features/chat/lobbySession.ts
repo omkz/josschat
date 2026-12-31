@@ -13,6 +13,7 @@
  * Framework-independent: no Svelte. The view injects a different factory in
  * tests.
  */
+import type { FaceFilterId } from '../playground/faceFilters';
 import { createChatController, type ChatController } from '../../engines/rtc/chatController';
 import {
   browserFamily,
@@ -35,6 +36,8 @@ export type LobbyPlayground = Pick<
   | 'stopCamera'
   | 'selectEffect'
   | 'setTrackingEnabled'
+  | 'selectFaceFilter'
+  | 'retryFaceFilter'
   | 'resetCombo'
   | 'dispatchFallback'
   | 'retryTracking'
@@ -51,6 +54,8 @@ export interface LobbySessionOptions {
   readonly activeEffect: ActiveEffectId;
   /** Initial Gesture_Tracking_Setting (M3.2 Requirement 7); defaults to on. */
   readonly trackingEnabled?: boolean;
+  /** Initial Face_Filter (M5.1); the Home_View keeps the selection for the page session. */
+  readonly faceFilter?: FaceFilterId;
   readonly view: PlaygroundSessionView;
   readonly getVideo: () => HTMLVideoElement | null;
   readonly getCanvas: () => HTMLCanvasElement | null;
@@ -87,6 +92,7 @@ export const createGuestPlayground: GuestPlaygroundFactory = (options) =>
   createBrowserPlaygroundSession({
     activeEffect: options.activeEffect,
     trackingEnabled: options.trackingEnabled,
+    faceFilter: options.faceFilter,
     view: options.view,
     getVideo: options.getVideo,
     getCanvas: options.getCanvas,
@@ -108,6 +114,7 @@ export const createLobbySession: LobbySessionFactory = (options) => {
   const { session, render } = createBrowserPlaygroundSession({
     activeEffect: options.activeEffect,
     trackingEnabled: options.trackingEnabled,
+    faceFilter: options.faceFilter,
     combo,
     view: options.view,
     getVideo: options.getVideo,

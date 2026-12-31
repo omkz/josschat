@@ -175,7 +175,8 @@ describe("Playground accessible names (14.7)", () => {
 });
 
 describe("Playground effect picker (7.6)", () => {
-  const radios = (): HTMLInputElement[] => [...target.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+  // Effect radios only; the Face_Filter picker (M5.1) has its own group.
+  const radios = (): HTMLInputElement[] => [...target.querySelectorAll<HTMLInputElement>('input[type="radio"][name="active-effect"]')];
 
   it("is a native radio group with one named, described option per Effect", () => {
     const group = target.querySelector("fieldset");
