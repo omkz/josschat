@@ -326,10 +326,12 @@ describe("frame scheduler lastRunAt (Requirements 4.5, 4.6)", () => {
     expect(h.step(70).face.status).toBe("budget-skipped");
     expect(h.scheduler.getModelState("face").lastRunAt).toBe(faceRanAt);
 
-    // The previous tick started 25 ms of hand inference ago; 5 ms more keeps hand inside its
-    // 33 ms interval, while face is still overdue from its old lastRunAt.
+    // M4.3 O2: 30 ms after its last run the hand is inside the cadence slack and due again.
+    // With fast hand inference the face fits the budget and runs unforced on the next frame,
+    // still overdue from its old lastRunAt.
+    h.cost.hand = 0;
     const next = h.step(5);
-    expect(next.hand.status).toBe("not-due");
+    expect(next.hand.status).toBe("ran");
     expect(next.face).toMatchObject({ status: "ran", forced: false });
     expect(h.scheduler.getModelState("face").lastRunAt).toBe(next.now);
     expect(h.scheduler.getModelState("face").consecutiveSkips).toBe(0);
@@ -445,5 +447,157 @@ describe("frame scheduler timestamps (design step 4)", () => {
     expect(h.step(0, ["hand"]).hand.status).toBe("busy");
     expect(h.scheduler.getModelState("hand").lastTimestamp).toBeGreaterThan(issued);
     expectStrictlyIncreasingPerModelAndUniquePerTick(h.calls);
+  });
+});
+
+describe("frame scheduler frame identity (M4.3 O1)", () => {
+  it("runs a model at most once per Video_Frame, even when currentTime advances every tick", () => {
+    const { scheduler, source, run, calls, clock } = setup();
+    const cadence: ModelCadence = { faceHz: 120, handHz: 120 };
+    for (let i = 0; i < 12; i++) {
+      clock.advance(10);
+      source.currentTime += 0.01;
+      // A new camera frame every third tick.
+      scheduler.tick({ source, models: ["hand"], cadence, run, frameId: Math.floor(i / 3) + 1 });
+    }
+    expect(calls).toHaveLength(4);
+  });
+
+  it("keeps a budget-skipped model due on the same frame at the next tick", () => {
+    const ran: TrackingModel[] = [];
+    let time = 0;
+    const sched = createFrameScheduler({ now: () => time });
+    const runner = (m: TrackingModel): ProcessFrameStatus => {
+      ran.push(m);
+      if (m === "hand") time += OVER_BUDGET;
+      return "ran";
+    };
+    const src = { currentTime: 0, readyState: HAVE_CURRENT_DATA };
+    const cad: ModelCadence = { faceHz: 15, handHz: 30 };
+    expect(sched.tick({ source: src, models: BOTH, cadence: cad, run: runner, frameId: 1 }).face.status).toBe("budget-skipped");
+    time += 5;
+    // Same frame id: the hand already processed it, the face has not.
+    const next = sched.tick({ source: src, models: BOTH, cadence: cad, run: runner, frameId: 1 });
+    expect(next.newFrame).toBe(false);
+    expect(next.hand.status).toBe("no-frame");
+    expect(next.face.status).toBe("ran");
+    expect(ran).toEqual(["hand", "face"]);
+  });
+
+  it("does not count a runner status other than ran as processing the frame", () => {
+    let status: ProcessFrameStatus = "not-loaded";
+    const sched = createFrameScheduler({ now: () => 0 });
+    const src = { currentTime: 0, readyState: HAVE_CURRENT_DATA };
+    const run = (): ProcessFrameStatus => status;
+    expect(sched.tick({ source: src, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run, frameId: 1 }).hand.status).toBe("not-loaded");
+    status = "ran";
+    expect(sched.tick({ source: src, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run, frameId: 1 }).hand.status).toBe("ran");
+  });
+
+  it("falls back to the currentTime detector without a frame id, and needs current data with one", () => {
+    const { scheduler, source, run, calls, nextFrame } = setup();
+    scheduler.tick({ source, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run, frameId: null });
+    nextFrame(40);
+    scheduler.tick({ source, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run });
+    expect(calls).toHaveLength(2);
+    const blank = { currentTime: 0, readyState: HAVE_CURRENT_DATA - 1 };
+    const s = createFrameScheduler({ now: () => 0 });
+    expect(s.tick({ source: blank, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run, frameId: 3 }).hand.status).toBe("no-frame");
+  });
+
+  it("reset forgets processed frame ids, so a restarted clock's frame 1 is new", () => {
+    const { scheduler, source, run, calls, clock } = setup();
+    scheduler.tick({ source, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run, frameId: 1 });
+    scheduler.reset();
+    clock.advance(5);
+    scheduler.tick({ source, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run, frameId: 1 });
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe("frame scheduler cadence (M4.3 O2)", () => {
+  /** 60 Hz ticks with a 60 FPS camera whose frames are captured `delayMs` before each tick. */
+  function simulate(options: { ticks: number; handHz: number; jitterMs?: (i: number) => number; frameTime?: (i: number, tickAt: number) => number }) {
+    let time = 1000;
+    const sched = createFrameScheduler({ now: () => time });
+    const src = { currentTime: 0, readyState: HAVE_CURRENT_DATA };
+    let runs = 0;
+    for (let i = 0; i < options.ticks; i++) {
+      time = 1000 + i * (1000 / 60) + (options.jitterMs?.(i) ?? 0);
+      src.currentTime += 1 / 60;
+      const ft = options.frameTime ? options.frameTime(i, time) : time - 5;
+      const r = sched.tick({
+        source: src,
+        models: ["hand"],
+        cadence: { faceHz: 15, handHz: options.handHz },
+        run: () => "ran",
+        frameId: i + 1,
+        frameTime: { frameTimeMs: ft, presentationTimeMs: Number.NaN },
+      });
+      if (r.hand.status === "ran") runs += 1;
+    }
+    return { runs, sched };
+  }
+
+  it("reaches a 30 Hz target on a jittered 60 Hz tick grid (the 20 Hz drift)", () => {
+    // Every other tick arrives 0.2 ms early: the M1 rule then waited for every third tick.
+    const { runs } = simulate({ ticks: 600, handHz: 30, jitterMs: (i) => (i % 2 === 0 ? -0.2 : 0.3) });
+    expect(runs).toBeGreaterThanOrEqual(0.9 * 300);
+    expect(runs).toBeLessThanOrEqual(301);
+  });
+
+  it("keeps the 20 and 15 Hz tier targets within 10% and never above them", () => {
+    for (const hz of [20, 15]) {
+      const { runs } = simulate({ ticks: 600, handHz: hz, jitterMs: (i) => ((i * 7) % 5) * 0.3 - 0.6 });
+      expect(runs, `${hz} Hz`).toBeGreaterThanOrEqual(0.9 * hz * 10);
+      expect(runs, `${hz} Hz`).toBeLessThanOrEqual(hz * 10 + 1);
+    }
+  });
+
+  it("falls back to the presentation time, then the tick time, and counts the fallbacks", () => {
+    let time = 0;
+    const sched = createFrameScheduler({ now: () => time });
+    const src = { currentTime: 0, readyState: HAVE_CURRENT_DATA };
+    const tick = (frameId: number, frameTimeMs: number, presentationTimeMs: number) =>
+      sched.tick({ source: src, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run: () => "ran", frameId, frameTime: { frameTimeMs, presentationTimeMs } });
+    expect(tick(1, 10, 12).cadenceSource).toBe("frame");
+    time = 50;
+    expect(tick(2, Number.NaN, 45).cadenceSource).toBe("presentation");
+    time = 100;
+    expect(tick(3, Number.NaN, Number.NaN).cadenceSource).toBe("tick");
+    expect(sched.getCadenceFallbacks()).toBe(2);
+    // Without frame identity the tick time is the normal source, not a fallback.
+    sched.tick({ source: { currentTime: 1, readyState: HAVE_CURRENT_DATA }, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run: () => "ran" });
+    expect(sched.getCadenceFallbacks()).toBe(2);
+  });
+
+  it("never runs early on a frame time that goes backward", () => {
+    let time = 0;
+    const sched = createFrameScheduler({ now: () => time });
+    const src = { currentTime: 0, readyState: HAVE_CURRENT_DATA };
+    const statuses: string[] = [];
+    const frameTimes = [0, 40, 5, 6, 7, 70];
+    frameTimes.forEach((ft, i) => {
+      time = i * 10;
+      const r = sched.tick({ source: src, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run: () => "ran", frameId: i + 1, frameTime: { frameTimeMs: ft, presentationTimeMs: ft } });
+      statuses.push(r.hand.status);
+    });
+    // Runs at 0 and 40; 5, 6 and 7 are clamped to 40 and not due; 70 is due again.
+    expect(statuses).toEqual(["ran", "ran", "not-due", "not-due", "not-due", "ran"]);
+  });
+
+  it("does not replay missed runs after a stall", () => {
+    let time = 0;
+    const sched = createFrameScheduler({ now: () => time });
+    const src = { currentTime: 0, readyState: HAVE_CURRENT_DATA };
+    const at = (ms: number, frameId: number) => {
+      time = ms;
+      return sched.tick({ source: src, models: ["hand"], cadence: { faceHz: 15, handHz: 30 }, run: () => "ran", frameId, frameTime: { frameTimeMs: ms, presentationTimeMs: ms } }).hand.status;
+    };
+    expect(at(0, 1)).toBe("ran");
+    // A 500 ms stall, then 60 FPS frames: one run, then the normal 30 Hz rhythm.
+    expect(at(500, 2)).toBe("ran");
+    expect(at(516.7, 3)).toBe("not-due");
+    expect(at(533.3, 4)).toBe("ran");
   });
 });

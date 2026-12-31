@@ -9,12 +9,30 @@
  * Per tick:
  * 1. Render delta: `now - previousTickAt`, clamped with `clampDeltaMs`
  *    (Requirement 6.12). The first tick after creation or `reset` reports 0.
- * 2. New camera frame: the frame source must have `readyState >=
- *    HAVE_CURRENT_DATA` and a `currentTime` (or element) different from the
- *    last one seen. Without a new frame no model runs; rendering still runs.
- * 3. Due check: only the required models are considered. A model is due when it
- *    has not run since creation/reset, or when `now - lastRunAt >= 1000 / hz`
- *    (Requirement 4.5). A non-positive or non-finite cadence is never due.
+ * 2. New camera frame (M4.3 O1): with a Video_Frame id (`TickInput.frameId`),
+ *    a model has a new frame only when the id differs from the id of its own
+ *    last `"ran"` outcome, so it never runs twice on one camera frame. Without
+ *    an id, the frame source must have `readyState >= HAVE_CURRENT_DATA` and a
+ *    `currentTime` (or element) different from the last one seen (M1
+ *    fallback). Without a new frame no model runs; rendering still runs.
+ * 3. Due check (M4.3 O2): only the required models are considered. Each model
+ *    keeps a cadence anchor, the scheduled time of its last run. It is due
+ *    when it has no anchor (creation/reset), or when the cadence time reaches
+ *    `anchor + interval × (1 - CADENCE_SLACK_RATIO)`, with `interval = 1000 /
+ *    hz` (Requirement 4.5). The slack absorbs tick and frame-time jitter, so a
+ *    30 Hz target on a 60 Hz tick grid no longer slips to every third tick.
+ *    After a run the anchor advances by one interval, which keeps the phase
+ *    and the average rate at or below the target; when that leaves it more
+ *    than one interval behind the cadence time (a stall, a pause), it moves to
+ *    the cadence time, so missed runs are never replayed. A non-positive or
+ *    non-finite cadence is never due.
+ *
+ *    Cadence time: the frame's Frame_Time if finite, else its presentation
+ *    time if finite, else the tick time, all on effect time
+ *    (`TickInput.frameTime` is converted by the caller). It is clamped so it
+ *    never decreases, so a missing or out-of-order frame time can never make
+ *    a model due early or move an anchor backward. Each fallback while frame
+ *    identity is known is counted (`getCadenceFallbacks`).
  * 4. Order and budget: hand runs before face. The first model always runs. The
  *    second due model runs only if the elapsed time since the tick started is
  *    within `FRAME_INFERENCE_BUDGET_MS`; otherwise it is budget-skipped, its
@@ -46,6 +64,8 @@ export const FRAME_SCHEDULER = Object.freeze({
   FRAME_INFERENCE_BUDGET_MS: 20,
   /** PROVISIONAL. Starvation bound: budget skips in a row before a model is forced to run. */
   MAX_CONSECUTIVE_MODEL_SKIPS: 2,
+  /** PROVISIONAL (M4.3 O2). Share of the cadence interval a model may run early to absorb jitter. */
+  CADENCE_SLACK_RATIO: 0.25,
 });
 
 /** `HTMLMediaElement.HAVE_CURRENT_DATA`, inlined so the module needs no DOM globals. */
@@ -101,7 +121,20 @@ export interface TickInput {
    * the result for diagnostics only; it does not affect scheduling.
    */
   readonly frameId?: number | null;
+  /**
+   * Frame times of that Video_Frame on effect time (M4.3 O2); `NaN` where
+   * missing. `null` or absent without frame identity: the tick time is used.
+   */
+  readonly frameTime?: FrameTimeInput | null;
 }
+
+export interface FrameTimeInput {
+  readonly frameTimeMs: number;
+  readonly presentationTimeMs: number;
+}
+
+/** Which time drove the cadence this tick. */
+export type CadenceSource = "frame" | "presentation" | "tick";
 
 /** Reused between ticks; valid until the next `tick` call. */
 export interface TickResult {
@@ -111,6 +144,7 @@ export interface TickResult {
   readonly newFrame: boolean;
   /** `TickInput.frameId`, or `null` when unknown. */
   readonly frameId: number | null;
+  readonly cadenceSource: CadenceSource;
   readonly hand: ModelTickOutcome;
   readonly face: ModelTickOutcome;
 }
@@ -130,6 +164,7 @@ export interface FrameSchedulerOptions {
   readonly isNewFrame?: NewFrameDetector;
   readonly budgetMs?: number;
   readonly maxConsecutiveSkips?: number;
+  readonly cadenceSlackRatio?: number;
 }
 
 export interface FrameScheduler {
@@ -148,6 +183,8 @@ export interface FrameScheduler {
    */
   resetModelInstance(model: TrackingModel): void;
   getModelState(model: TrackingModel): ModelScheduleState;
+  /** Ticks with frame identity whose cadence time fell back to the presentation or tick time. */
+  getCadenceFallbacks(): number;
 }
 
 /**
@@ -176,6 +213,10 @@ export function createVideoFrameDetector(): NewFrameDetector & { forget(): void 
 
 interface MutableModelState {
   lastRunAt: number | null;
+  /** Scheduled cadence time of the last run; `null` when due immediately. */
+  anchor: number | null;
+  /** Video_Frame id of the last `"ran"` outcome; 0 when none or unknown. */
+  lastFrameId: number;
   consecutiveSkips: number;
   lastTimestamp: number | null;
   inFlight: boolean;
@@ -193,6 +234,7 @@ interface MutableResult {
   deltaMs: number;
   newFrame: boolean;
   frameId: number | null;
+  cadenceSource: CadenceSource;
   readonly hand: MutableOutcome;
   readonly face: MutableOutcome;
 }
@@ -204,7 +246,7 @@ function createOutcome(): MutableOutcome {
 }
 
 function freshModelState(): MutableModelState {
-  return { lastRunAt: null, consecutiveSkips: 0, lastTimestamp: null, inFlight: false };
+  return { lastRunAt: null, anchor: null, lastFrameId: 0, consecutiveSkips: 0, lastTimestamp: null, inFlight: false };
 }
 
 function intervalMs(hz: number): number {
@@ -217,10 +259,22 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
   const isNewFrame: NewFrameDetector = options.isNewFrame ?? defaultDetector!;
   const budgetMs = options.budgetMs ?? FRAME_SCHEDULER.FRAME_INFERENCE_BUDGET_MS;
   const maxSkips = options.maxConsecutiveSkips ?? FRAME_SCHEDULER.MAX_CONSECUTIVE_MODEL_SKIPS;
+  const slackRatio = Math.min(0.49, Math.max(0, options.cadenceSlackRatio ?? FRAME_SCHEDULER.CADENCE_SLACK_RATIO));
 
   const states: Record<TrackingModel, MutableModelState> = { hand: freshModelState(), face: freshModelState() };
-  const result: MutableResult = { now: 0, deltaMs: 0, newFrame: false, frameId: null, hand: createOutcome(), face: createOutcome() };
+  const result: MutableResult = {
+    now: 0,
+    deltaMs: 0,
+    newFrame: false,
+    frameId: null,
+    cadenceSource: "tick",
+    hand: createOutcome(),
+    face: createOutcome(),
+  };
   let previousTickAt: number | null = null;
+  let lastTickFrameId = 0;
+  let lastCadenceTime = Number.NEGATIVE_INFINITY;
+  let cadenceFallbacks = 0;
 
   function setOutcome(model: TrackingModel, status: ModelTickStatus): void {
     const o = result[model];
@@ -230,14 +284,40 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
     o.forced = false;
   }
 
-  function isDue(model: TrackingModel, now: number, cadence: ModelCadence): boolean {
+  function isDue(model: TrackingModel, cadenceTime: number, cadence: ModelCadence): boolean {
     const interval = intervalMs(model === "hand" ? cadence.handHz : cadence.faceHz);
     if (interval === Number.POSITIVE_INFINITY) return false;
-    const last = states[model].lastRunAt;
-    return last === null || now - last >= interval;
+    const anchor = states[model].anchor;
+    return anchor === null || cadenceTime >= anchor + interval * (1 - slackRatio);
   }
 
-  function runModel(model: TrackingModel, tickNow: number, minTimestamp: number, run: ModelRunner): number {
+  /** Advances the anchor by one interval, or to the cadence time when that would leave it more than an interval behind. */
+  function advanceAnchor(model: TrackingModel, cadenceTime: number, cadence: ModelCadence): void {
+    const state = states[model];
+    const interval = intervalMs(model === "hand" ? cadence.handHz : cadence.faceHz);
+    const scheduled = state.anchor === null || interval === Number.POSITIVE_INFINITY ? cadenceTime : state.anchor + interval;
+    state.anchor = cadenceTime - scheduled > interval ? cadenceTime : scheduled;
+  }
+
+  /** Cadence time of this tick (see module comment, step 3). */
+  function cadenceTimeOf(input: TickInput, now: number, frameKnown: boolean): number {
+    const ft = input.frameTime;
+    let time = now;
+    let source: CadenceSource = "tick";
+    if (ft && Number.isFinite(ft.frameTimeMs)) {
+      time = ft.frameTimeMs;
+      source = "frame";
+    } else if (ft && Number.isFinite(ft.presentationTimeMs)) {
+      time = ft.presentationTimeMs;
+      source = "presentation";
+    }
+    if (frameKnown && source !== "frame") cadenceFallbacks += 1;
+    result.cadenceSource = source;
+    lastCadenceTime = Math.max(lastCadenceTime, time);
+    return lastCadenceTime;
+  }
+
+  function runModel(model: TrackingModel, tickNow: number, minTimestamp: number, run: ModelRunner, frameId: number): number {
     const state = states[model];
     const outcome = result[model];
     const start = clock();
@@ -256,6 +336,7 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
     outcome.status = status;
     if (status === "ran") {
       state.lastRunAt = tickNow;
+      state.lastFrameId = frameId;
       state.consecutiveSkips = 0;
     }
     return timestampMs;
@@ -267,23 +348,30 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
       result.now = now;
       result.deltaMs = previousTickAt === null ? 0 : clampDeltaMs(now - previousTickAt);
       previousTickAt = now;
-      result.frameId = input.frameId ?? null;
+      const frameId = typeof input.frameId === "number" && input.frameId > 0 ? input.frameId : 0;
+      result.frameId = frameId > 0 ? frameId : null;
 
       const handRequired = input.models.includes("hand");
       const faceRequired = input.models.includes("face");
       if (!handRequired) states.hand.consecutiveSkips = 0;
       if (!faceRequired) states.face.consecutiveSkips = 0;
 
-      const newFrame = isNewFrame(input.source);
+      // The M1 detector always runs, so its state stays current if frame identity is lost later.
+      const detectorFrame = isNewFrame(input.source);
+      const ready = input.source.readyState >= HAVE_CURRENT_DATA;
+      const newFrame = frameId > 0 ? ready && frameId !== lastTickFrameId : detectorFrame;
+      if (frameId > 0) lastTickFrameId = frameId;
       result.newFrame = newFrame;
-      for (const model of MODELS) {
-        const required = model === "hand" ? handRequired : faceRequired;
-        setOutcome(model, !required ? "not-required" : newFrame ? "not-due" : "no-frame");
-      }
-      if (!newFrame) return result;
+      // Per model (O1): with frame identity, a frame is new for a model it has not run on yet.
+      const handFrame = frameId > 0 ? ready && frameId !== states.hand.lastFrameId : newFrame;
+      const faceFrame = frameId > 0 ? ready && frameId !== states.face.lastFrameId : newFrame;
+      setOutcome("hand", !handRequired ? "not-required" : handFrame ? "not-due" : "no-frame");
+      setOutcome("face", !faceRequired ? "not-required" : faceFrame ? "not-due" : "no-frame");
+      if (!(handRequired && handFrame) && !(faceRequired && faceFrame)) return result;
 
-      const handDue = handRequired && !states.hand.inFlight && isDue("hand", now, input.cadence);
-      const faceDue = faceRequired && !states.face.inFlight && isDue("face", now, input.cadence);
+      const cadenceTime = cadenceTimeOf(input, now, frameId > 0);
+      const handDue = handRequired && handFrame && !states.hand.inFlight && isDue("hand", cadenceTime, input.cadence);
+      const faceDue = faceRequired && faceFrame && !states.face.inFlight && isDue("face", cadenceTime, input.cadence);
       if (handRequired && states.hand.inFlight) setOutcome("hand", "busy");
       if (faceRequired && states.face.inFlight) setOutcome("face", "busy");
 
@@ -306,7 +394,8 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
           continue;
         }
         result[model].forced = forced;
-        lastIssued = runModel(model, now, lastIssued + 1, input.run);
+        lastIssued = runModel(model, now, lastIssued + 1, input.run, frameId);
+        if (result[model].status === "ran") advanceAnchor(model, cadenceTime, input.cadence);
         ranCount += 1;
       }
       return result;
@@ -315,9 +404,14 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
     reset(): void {
       for (const model of MODELS) {
         states[model].lastRunAt = null;
+        states[model].anchor = null;
+        states[model].lastFrameId = 0;
         states[model].consecutiveSkips = 0;
       }
       previousTickAt = null;
+      lastTickFrameId = 0;
+      // The Video_Frame_Clock restarts its ids after a pause; a new cadence baseline starts too.
+      lastCadenceTime = Number.NEGATIVE_INFINITY;
       defaultDetector?.forget();
     },
 
@@ -325,6 +419,8 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
       const state = states[model];
       state.lastTimestamp = null;
       state.lastRunAt = null;
+      state.anchor = null;
+      state.lastFrameId = 0;
       state.consecutiveSkips = 0;
     },
 
@@ -332,5 +428,7 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
       const s = states[model];
       return { lastRunAt: s.lastRunAt, consecutiveSkips: s.consecutiveSkips, lastTimestamp: s.lastTimestamp };
     },
+
+    getCadenceFallbacks: () => cadenceFallbacks,
   };
 }

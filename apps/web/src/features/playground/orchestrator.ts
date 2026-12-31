@@ -1163,15 +1163,21 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     const tier = getQualityTier(quality);
     inference.failed = false;
     inference.cause = undefined;
-    // Frame identity for diagnostics only (M4.3 Phase 1); scheduling still uses the M1 new-frame check.
+    // Frame identity (M4.3 O1) and frame times on effect time (O2). Frame times are on the raw
+    // performance.now() base; subtracting the paused total is the same offset `effectNow` applies.
     const latestFrame = frameClock.latest();
     const frame = frameClock.supported && latestFrame.frameId > 0 ? latestFrame : null;
+    if (frame) {
+      frameTime.frameTimeMs = frame.frameTimeMs - pausedTotalMs;
+      frameTime.presentationTimeMs = frame.presentationTimeMs - pausedTotalMs;
+    }
     const t = scheduler.tick({
       source,
       models,
       cadence: tier,
       run: (model, timestampMs) => runInference(source, model, timestampMs),
       frameId: frame ? frame.frameId : null,
+      frameTime: frame ? frameTime : null,
     });
     const now = t.now;
 
@@ -1209,7 +1215,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     publish({ tracked: activeEffect === "ghost" ? face !== null : hands.length > 0, ...effectStatePatch(now) });
   }
 
-  // Reused per tick: the collector input and the frame-tap sample (M4.3).
+  // Reused per tick: the scheduler frame times, the collector input and the frame-tap sample (M4.3).
+  const frameTime = { frameTimeMs: Number.NaN, presentationTimeMs: Number.NaN };
   const timing = {
     now: 0,
     newFrame: false,

@@ -60,12 +60,12 @@ Work happens on `staging`. Paths are under `apps/web/src`. Each task runs its ow
   - _Requirements: 1.5, 2.3, 2.5, 4.1, 5.1, 5.2_
 
 - [ ] 4. Frame scheduling
-  - [ ] 4.1 O1 frame-identity gate, with the `currentTime` fallback. _Requirements: 3.1, 3.4, 3.5_
-  - [ ] 4.2 O2 `nextDueAt` cadence
+  - [x] 4.1 O1 frame-identity gate, with the `currentTime` fallback. _Requirements: 3.1, 3.4, 3.5_
+  - [x] 4.2 O2 `nextDueAt` cadence
     - Slack 0.25 (PROVISIONAL), reset when behind, cleared by `reset` and `resetModelInstance`.
     - Safe cadence time: finite `frameTimeMs`, then `presentationTimeMs`, then Tick time. Converted to effect time, clamped to never decrease, fallbacks counted.
     - _Requirements: 3.2–3.5_
-  - [ ] 4.3 Scheduler property tests
+  - [x] 4.3 Scheduler property tests
     - Add `frameScheduler.property.test.ts` covering:
       - one run per `frameId`;
       - rate ≤ Camera_FPS, and ≥ 90% of target at jittered 60 and 120 Hz;

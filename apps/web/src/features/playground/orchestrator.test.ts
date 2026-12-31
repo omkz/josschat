@@ -1535,10 +1535,10 @@ describe("M4.3 frame identity and timings", () => {
     // The fake clock does not advance inside a tick: latency is 10 ms plus 20 ms per tick since the frame.
     expect(d.pipelineLatencyMaxMs).toBeLessThanOrEqual(90);
     expect(d.tickMeanMs).toBe(0);
-    // The M1 scheduler runs the hand at its 30 Hz cadence on every new currentTime value,
-    // faster than this camera, so some runs repeat a frame (no O1 gate yet).
-    expect(d.hand.redundantInference).toBeGreaterThan(0);
+    // M4.3 O1: the hand runs at most once per Video_Frame, although currentTime changes every tick.
+    expect(d.hand.redundantInference).toBe(0);
     expect(d.hand.usefulTrackingHz).toBe(10);
+    expect(d.hand.trackingHz).toBe(10);
   });
 
   it("keeps the Quality_Controller on the tick rate when the Render_Engine draws nothing", async () => {

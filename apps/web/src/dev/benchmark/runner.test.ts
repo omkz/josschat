@@ -75,6 +75,7 @@ function createTarget(initial: Partial<OrchestratorSnapshot> = {}) {
         deltaMs: stepMs,
         newFrame: spec.newFrame ?? true,
         frameId: withFrame ? frame.frameId : null,
+        cadenceSource: withFrame ? "frame" : "tick",
         hand: outcome(spec.hand ?? "ran", spec.handMs ?? 5),
         face: outcome(spec.face ?? "not-required", 0),
       };
