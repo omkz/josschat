@@ -71,7 +71,7 @@ interface VideoFrameClock {
 - **O2, cadence:** each model keeps `nextDueAt` and is due when `cadenceTime >= nextDueAt − 0.25 × interval` (the ratio is PROVISIONAL).
   - After a run, `nextDueAt += interval`. If it falls more than one interval behind, it resets to `cadenceTime + interval`, so there is no backlog.
   - `reset` and `resetModelInstance` clear it.
-  - **Cadence time per frame:** finite `frameTimeMs`, else finite `presentationTimeMs`, else the Tick time. All are on effect time, clamped to never decrease, and each fallback is counted.
+  - **Cadence time per frame:** the finite `frameTimeMs` on effect time. A frame without one gets the last valid `frameTimeMs` plus the Tick time elapsed since it, which stays on the same origin and keeps tracking running through an outage; presentation or raw Tick times are never substituted, because their later origin would run a model early (Requirement 3.5). Before any cadence time is known, and without frame identity, the Tick time is used. The value is clamped to never decrease, and each estimated frame is counted.
 - **Unchanged:** hand before face, the budget, the starvation bound, monotonic timestamps, the pause reset and drop-instead-of-queue.
 
 ### Diagnostics_Collector, export and panel

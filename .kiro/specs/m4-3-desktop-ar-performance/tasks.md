@@ -63,7 +63,7 @@ Work happens on `staging`. Paths are under `apps/web/src`. Each task runs its ow
   - [x] 4.1 O1 frame-identity gate, with the `currentTime` fallback. _Requirements: 3.1, 3.4, 3.5_
   - [x] 4.2 O2 `nextDueAt` cadence
     - Slack 0.25 (PROVISIONAL), reset when behind, cleared by `reset` and `resetModelInstance`.
-    - Safe cadence time: finite `frameTimeMs`, then `presentationTimeMs`, then Tick time. Converted to effect time, clamped to never decrease, fallbacks counted.
+    - Safe cadence time: finite `frameTimeMs` on effect time; a frame without one is estimated as the last valid `frameTimeMs` plus elapsed Tick time (never another origin). Tick time before any cadence time is known and without frame identity. Clamped to never decrease, estimated frames counted.
     - _Requirements: 3.2–3.5_
   - [x] 4.3 Scheduler property tests
     - Add `frameScheduler.property.test.ts` covering:

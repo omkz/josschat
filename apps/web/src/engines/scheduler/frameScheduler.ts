@@ -27,12 +27,24 @@
  *    the cadence time, so missed runs are never replayed. A non-positive or
  *    non-finite cadence is never due.
  *
- *    Cadence time: the frame's Frame_Time if finite, else its presentation
- *    time if finite, else the tick time, all on effect time
- *    (`TickInput.frameTime` is converted by the caller). It is clamped so it
- *    never decreases, so a missing or out-of-order frame time can never make
- *    a model due early or move an anchor backward. Each fallback while frame
- *    identity is known is counted (`getCadenceFallbacks`).
+ *    Cadence time, on effect time (`TickInput.frameTime` is converted by the
+ *    caller): with frame identity, the frame's Frame_Time. A frame without a
+ *    finite Frame_Time gets an estimate: the last valid Frame_Time plus the
+ *    tick time elapsed since the tick that saw it (Requirement 3.5). The
+ *    estimate stays on the Frame_Time origin, so tracking continues through a
+ *    long outage without freezing, and it advances only as fast as ticks do,
+ *    so it cannot run a model early beyond tick jitter. Times of another
+ *    origin (presentation or raw tick time) are never substituted: they are
+ *    later than the capture time, and mixing them in would run a model early. Before any cadence time is
+ *    known (after creation or `reset`) the tick time is used; it is never
+ *    earlier than the capture, so an anchor set from it can only be late. The
+ *    same applies to a first Frame_Time older than `MAX_FIRST_FRAME_AGE_MS`.
+ *    A Frame_Time after the tick time is capped at the tick time.
+ *    Without frame identity, or when the caller passes no `frameTime`, the
+ *    tick time is the cadence time (M1 fallback).
+ *    The cadence time is clamped so it never decreases, so an out-of-order
+ *    frame time cannot make a model due early or move an anchor backward.
+ *    Each estimated frame time is counted (`getCadenceFallbacks`).
  * 4. Order and budget: hand runs before face. The first model always runs. The
  *    second due model runs only if the elapsed time since the tick started is
  *    within `FRAME_INFERENCE_BUDGET_MS`; otherwise it is budget-skipped, its
@@ -66,6 +78,12 @@ export const FRAME_SCHEDULER = Object.freeze({
   MAX_CONSECUTIVE_MODEL_SKIPS: 2,
   /** PROVISIONAL (M4.3 O2). Share of the cadence interval a model may run early to absorb jitter. */
   CADENCE_SLACK_RATIO: 0.25,
+  /**
+   * PROVISIONAL (M4.3 O2). The first cadence time after creation or `reset` comes from a
+   * Frame_Time only when it is at most this much older than the tick; otherwise from the
+   * tick time, so an implausibly old first time cannot anchor the cadence in the past.
+   */
+  MAX_FIRST_FRAME_AGE_MS: 100,
 });
 
 /** `HTMLMediaElement.HAVE_CURRENT_DATA`, inlined so the module needs no DOM globals. */
@@ -122,7 +140,7 @@ export interface TickInput {
    */
   readonly frameId?: number | null;
   /**
-   * Frame times of that Video_Frame on effect time (M4.3 O2); `NaN` where
+   * Frame_Time of that Video_Frame on effect time (M4.3 O2); `NaN` when
    * missing. `null` or absent without frame identity: the tick time is used.
    */
   readonly frameTime?: FrameTimeInput | null;
@@ -130,11 +148,14 @@ export interface TickInput {
 
 export interface FrameTimeInput {
   readonly frameTimeMs: number;
-  readonly presentationTimeMs: number;
 }
 
-/** Which time drove the cadence this tick. */
-export type CadenceSource = "frame" | "presentation" | "tick";
+/**
+ * Which time drove the cadence this tick: the Frame_Time, an estimate for a
+ * frame without one (last valid Frame_Time plus elapsed tick time), or the
+ * tick time (no frame identity, or no Frame_Time known yet).
+ */
+export type CadenceSource = "frame" | "estimated" | "tick";
 
 /** Reused between ticks; valid until the next `tick` call. */
 export interface TickResult {
@@ -183,7 +204,7 @@ export interface FrameScheduler {
    */
   resetModelInstance(model: TrackingModel): void;
   getModelState(model: TrackingModel): ModelScheduleState;
-  /** Ticks with frame identity whose cadence time fell back to the presentation or tick time. */
+  /** Ticks with frame identity whose frame had no finite Frame_Time. */
   getCadenceFallbacks(): number;
 }
 
@@ -274,6 +295,9 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
   let previousTickAt: number | null = null;
   let lastTickFrameId = 0;
   let lastCadenceTime = Number.NEGATIVE_INFINITY;
+  // Last valid Frame_Time and the tick time it was seen at, for the elapsed-time estimate.
+  let lastValidFrameTime = Number.NaN;
+  let lastValidTickAt = Number.NaN;
   let cadenceFallbacks = 0;
 
   function setOutcome(model: TrackingModel, status: ModelTickStatus): void {
@@ -301,17 +325,24 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
 
   /** Cadence time of this tick (see module comment, step 3). */
   function cadenceTimeOf(input: TickInput, now: number, frameKnown: boolean): number {
-    const ft = input.frameTime;
+    // A caller that passes no `frameTime` at all schedules on tick time throughout (one origin).
+    const frameTimed = frameKnown && input.frameTime != null;
+    const frameTimeMs = input.frameTime?.frameTimeMs ?? Number.NaN;
     let time = now;
     let source: CadenceSource = "tick";
-    if (ft && Number.isFinite(ft.frameTimeMs)) {
-      time = ft.frameTimeMs;
+    const known = lastCadenceTime !== Number.NEGATIVE_INFINITY;
+    if (frameTimed && Number.isFinite(frameTimeMs) && (known || now - frameTimeMs <= FRAME_SCHEDULER.MAX_FIRST_FRAME_AGE_MS)) {
+      time = Math.min(frameTimeMs, now);
       source = "frame";
-    } else if (ft && Number.isFinite(ft.presentationTimeMs)) {
-      time = ft.presentationTimeMs;
-      source = "presentation";
+      lastValidFrameTime = time;
+      lastValidTickAt = now;
+    } else if (frameTimed) {
+      cadenceFallbacks += 1;
+      if (Number.isFinite(lastValidFrameTime)) {
+        time = lastValidFrameTime + Math.max(0, now - lastValidTickAt);
+        source = "estimated";
+      }
     }
-    if (frameKnown && source !== "frame") cadenceFallbacks += 1;
     result.cadenceSource = source;
     lastCadenceTime = Math.max(lastCadenceTime, time);
     return lastCadenceTime;
@@ -412,6 +443,8 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
       lastTickFrameId = 0;
       // The Video_Frame_Clock restarts its ids after a pause; a new cadence baseline starts too.
       lastCadenceTime = Number.NEGATIVE_INFINITY;
+      lastValidFrameTime = Number.NaN;
+      lastValidTickAt = Number.NaN;
       defaultDetector?.forget();
     },
 

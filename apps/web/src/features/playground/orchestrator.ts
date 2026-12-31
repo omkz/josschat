@@ -1167,10 +1167,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     // performance.now() base; subtracting the paused total is the same offset `effectNow` applies.
     const latestFrame = frameClock.latest();
     const frame = frameClock.supported && latestFrame.frameId > 0 ? latestFrame : null;
-    if (frame) {
-      frameTime.frameTimeMs = frame.frameTimeMs - pausedTotalMs;
-      frameTime.presentationTimeMs = frame.presentationTimeMs - pausedTotalMs;
-    }
+    if (frame) frameTime.frameTimeMs = frame.frameTimeMs - pausedTotalMs;
     const t = scheduler.tick({
       source,
       models,
@@ -1216,7 +1213,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   }
 
   // Reused per tick: the scheduler frame times, the collector input and the frame-tap sample (M4.3).
-  const frameTime = { frameTimeMs: Number.NaN, presentationTimeMs: Number.NaN };
+  const frameTime = { frameTimeMs: Number.NaN };
   const timing = {
     now: 0,
     newFrame: false,
