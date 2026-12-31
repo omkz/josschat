@@ -10,7 +10,7 @@
  * whether a browser actually restores the context, or whether Three.js
  * re-uploads resources correctly, is covered only by manual browser tests.
  */
-import { BufferAttribute, BufferGeometry, Mesh, MeshBasicMaterial } from "three";
+import { BufferAttribute, BufferGeometry, Mesh, MeshBasicMaterial, type Scene } from "three";
 import { describe, expect, it } from "vitest";
 import type { EffectVisual, EffectVisualContext, RenderInput } from "./effectVisual";
 import {
@@ -313,5 +313,37 @@ describe("Render_Engine with a mock renderer: context loss and restore (6.8)", (
     expect(engine.state).toBe("disposed");
     // Events after dispose reach no engine listener.
     expect(canvas.fire("webglcontextlost").defaultPrevented).toBe(false);
+  });
+});
+
+describe("Render_Engine with a mock renderer: M4.3 render result and stats", () => {
+  it("reports drawn frames and no frame while the context is lost", () => {
+    const { engine, canvas, init } = setup();
+    expect(engine.render(input, 16)).toBe(false);
+    init();
+    expect(engine.render(input, 16)).toBe(true);
+    canvas.fire("webglcontextlost");
+    expect(engine.render(input, 16)).toBe(false);
+  });
+
+  it("counts VideoTexture uploads through onUpdate and reports GPU counts from renderer.info", () => {
+    const { renderer, engine, init } = setup();
+    init();
+    expect(engine.getStats()).toMatchObject({ videoTextureUploads: 0, geometries: null, textures: null, programs: null });
+    // Like WebGLTextures: the renderer calls `texture.onUpdate` after each upload.
+    renderer.render = function (this: MockRenderer, scene?: Scene) {
+      this.renderCount += 1;
+      scene?.traverse((object) => {
+        const map = (object as Mesh).material instanceof MeshBasicMaterial ? ((object as Mesh).material as MeshBasicMaterial).map : null;
+        map?.onUpdate?.(map);
+      });
+    } as MockRenderer["render"];
+    engine.render(input, 16);
+    engine.render(input, 16);
+    expect(engine.getStats().videoTextureUploads).toBe(2);
+    (renderer as unknown as { info: unknown }).info = { memory: { geometries: 3, textures: 2 }, programs: [{}, {}] };
+    const stats = engine.getStats();
+    expect(stats).toMatchObject({ geometries: 3, textures: 2, programs: 2 });
+    expect(engine.getStats()).toBe(stats);
   });
 });

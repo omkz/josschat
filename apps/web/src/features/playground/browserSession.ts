@@ -21,6 +21,7 @@ import type { ActiveEffectId } from './effects';
 import { createEffectVisualSwitcher } from './effectVisuals';
 import { createPlaygroundSession, type PlaygroundSession, type PlaygroundSessionView } from './playgroundSession';
 import { createReducedMotionSource, matchReducedMotion } from './reducedMotion';
+import { observeLongTasks, type LongTaskObserverConstructor } from './longTaskObserver';
 
 export interface BrowserSessionOptions {
   readonly activeEffect: ActiveEffectId;
@@ -77,6 +78,16 @@ export function createBrowserPlaygroundSession(options: BrowserSessionOptions): 
     visuals,
     trackingEnabled: options.trackingEnabled,
     combo: options.combo,
+  });
+  // Long Tasks for the Diagnostics_Collector (M4.3 R1.2); disconnected when the orchestrator is disposed.
+  const stopLongTasks = observeLongTasks(
+    orchestrator,
+    globalThis.PerformanceObserver as unknown as LongTaskObserverConstructor | undefined,
+  );
+  const unsubscribeLongTasks = orchestrator.subscribe((snapshot) => {
+    if (snapshot.phase !== 'disposed') return;
+    stopLongTasks();
+    unsubscribeLongTasks();
   });
   const session = createPlaygroundSession({
     engines: { camera, tracking, render, visuals, orchestrator },

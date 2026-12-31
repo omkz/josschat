@@ -6,12 +6,12 @@ Work happens on `staging`. Paths are under `apps/web/src`. Each task runs its ow
 
 ## Tasks
 
-- [ ] 1. Measurement fixes (no behavior change)
-  - [ ] 1.1 Video_Frame_Clock
+- [x] 1. Measurement fixes (no behavior change)
+  - [x] 1.1 Video_Frame_Clock
     - Add `engines/scheduler/videoFrameClock.ts` per the design: fixed origin, `NaN` frame time when missing, reused `latest()`, `supported` flag.
     - Tests with a fake rVFC: jumps, missing `captureTime`, element swap, stop/restart, unsupported.
     - _Requirements: 1.1, 3.5_
-  - [ ] 1.2 Loop wiring and counters
+  - [x] 1.2 Loop wiring and counters
     - Orchestrator:
       - start/stop the clock with the loop and the Paused_State;
       - pass `frameId` through the scheduler (no gate yet);
@@ -20,7 +20,7 @@ Work happens on `staging`. Paths are under `apps/web/src`. Each task runs its ow
     - Render_Engine: `rendered` return value, `getResourceCounts()`, VideoTexture upload counter.
     - Extend the existing orchestrator, scheduler and render tests; existing outcomes unchanged.
     - _Requirements: 1.2, 7.4, 7.6_
-  - [ ] 1.3 Collector, export, panel, long tasks
+  - [x] 1.3 Collector, export, panel, long tasks
     - Add the design's new values to `diagnosticsCollector.ts`, allocation-free.
     - Export v2 with `frameTimeOrigin`; format the new values with "not measured" for `null`.
     - `PerformanceObserver("longtask")` in `browserSession.ts`, disconnected on teardown.

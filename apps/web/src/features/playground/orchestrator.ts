@@ -186,7 +186,13 @@ import {
 } from "../../engines/diagnostics/diagnosticsCollector";
 import type { RenderEngine } from "../../engines/render/renderEngine";
 import type { RenderHand, RenderInput, RenderLandmark } from "../../engines/render/effectVisual";
-import { createFrameScheduler, type FrameScheduler } from "../../engines/scheduler/frameScheduler";
+import { createFrameScheduler, type FrameScheduler, type TickResult } from "../../engines/scheduler/frameScheduler";
+import {
+  createVideoFrameClock,
+  type VideoFrameCallbackSource,
+  type VideoFrameClock,
+  type VideoFrameInfo,
+} from "../../engines/scheduler/videoFrameClock";
 import {
   ModelLoadError,
   type ProcessFrameStatus,
@@ -337,7 +343,11 @@ export type OrchestratorTracking = Pick<
   // Optional so test doubles without delegates still type-check; Diagnostics then reports no delegate.
   Partial<Pick<TrackingEngine, "getDelegate">>;
 
-export type OrchestratorRender = Pick<RenderEngine, "render" | "pause" | "resume" | "setRenderScale" | "setQualityTier">;
+export type OrchestratorRender = Pick<RenderEngine, "pause" | "resume" | "setRenderScale" | "setQualityTier"> &
+  Partial<Pick<RenderEngine, "getStats">> & {
+    /** `false` means nothing was drawn; any other result counts as a drawn frame (M4.3 Render_FPS). */
+    render(input: RenderInput, deltaMs: number): boolean | void;
+  };
 
 /** The `<video>` fields the tick reads; the element itself is passed to `processFrame`. */
 export type OrchestratorVideo = Pick<HTMLVideoElement, "currentTime" | "readyState" | "videoWidth" | "videoHeight">;
@@ -367,6 +377,12 @@ export interface PlaygroundOrchestratorOptions {
    * Guest_Mode, where every Combo_Release is local-only. See `ComboHook`.
    */
   readonly combo?: ComboHook;
+  /**
+   * Video_Frame_Clock (M4.3 Requirement 1). Defaults to a real clock, which
+   * reports unsupported for a video without `requestVideoFrameCallback`, so
+   * frame-based diagnostics are then "not measured".
+   */
+  readonly videoFrameClock?: VideoFrameClock;
   /**
    * Initial Gesture_Tracking_Setting (M3.2 Requirement 7). Defaults to true.
    * While false no tracking model is loaded and no inference runs; the camera
@@ -479,6 +495,11 @@ export interface PlaygroundOrchestrator {
   readonly diagnostics: DiagnosticsReader;
   /** Browser-reported camera track settings, set once per camera start; `null` clears them. */
   setCameraSettings(settings: CameraSettings | null): void;
+  /** Whether a Long Tasks observer feeds `recordLongTask` (M4.3 Requirement 1.2). */
+  setLongTasksSupported(supported: boolean): void;
+  /** Records one Long Tasks API entry. */
+  recordLongTask(durationMs: number): void;
+
   /** Cancels the frame and turns every method into a no-op. Does not dispose the engines. */
   dispose(): void;
 }
@@ -633,6 +654,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   }
 
   const scheduler: FrameScheduler = createFrameScheduler({ now: effectNow });
+  const frameClock: VideoFrameClock = options.videoFrameClock ?? createVideoFrameClock();
   const diagnostics: DiagnosticsCollector = createDiagnosticsCollector({ now: effectNow });
   let activeEffect: ActiveEffectId = options.activeEffect ?? DEFAULT_ACTIVE_EFFECT;
   const listeners = new Set<OrchestratorListener>();
@@ -965,6 +987,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
 
   function enterPaused(): void {
     cancelFrame();
+    // Frames presented while paused are never observed; resume starts a fresh frame sequence.
+    frameClock.stop();
     freezeEffectTime();
     tracking.pause();
     render.pause();
@@ -1095,13 +1119,22 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
   }
 
   function tick(source: HTMLVideoElement): void {
+    const tickStartedAt = clock();
     const models = inferenceModelList();
     const tier = getQualityTier(quality);
     inference.failed = false;
     inference.cause = undefined;
-    const t = scheduler.tick({ source, models, cadence: tier, run: (model, timestampMs) => runInference(source, model, timestampMs) });
+    // Frame identity for diagnostics only (M4.3 Phase 1); scheduling still uses the M1 new-frame check.
+    const latestFrame = frameClock.latest();
+    const frame = frameClock.supported && latestFrame.frameId > 0 ? latestFrame : null;
+    const t = scheduler.tick({
+      source,
+      models,
+      cadence: tier,
+      run: (model, timestampMs) => runInference(source, model, timestampMs),
+      frameId: frame ? frame.frameId : null,
+    });
     const now = t.now;
-    diagnostics.recordTick(t, source.videoWidth, source.videoHeight);
 
     summonBlocked = readSummonBlocked();
     const fireballBefore = effects.fireball.state;
@@ -1132,8 +1165,60 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     updateFps(now);
     applyQualityTier(now);
 
-    render.render(buildRenderInput(now, face, hands), t.deltaMs);
+    const rendered = render.render(buildRenderInput(now, face, hands), t.deltaMs) !== false;
+    recordTiming(t, frame, tickStartedAt, rendered, source);
     publish({ tracked: activeEffect === "ghost" ? face !== null : hands.length > 0, ...effectStatePatch(now) });
+  }
+
+  // Reused per tick: the collector input (M4.3).
+  const timing = {
+    now: 0,
+    newFrame: false,
+    hand: null as unknown as TickResult["hand"],
+    face: null as unknown as TickResult["face"],
+    frameId: null as number | null,
+    presentedFrames: 0,
+    tickMs: 0,
+    rendered: true,
+    pipelineLatencyMs: Number.NaN,
+    latencyUnavailable: false,
+    frameTimeOrigin: null as VideoFrameInfo["frameTimeOrigin"],
+    videoTextureUploads: Number.NaN,
+  };
+  /**
+   * Per-tick timings for the Diagnostics_Collector (M4.3 design). Pipeline_Latency is the difference of two raw `performance.now()`
+   * times, so it needs no effect-time conversion; the frame clock restarts on
+   * resume, so a sample never spans the Paused_State.
+   */
+  function recordTiming(
+    t: TickResult,
+    frame: VideoFrameInfo | null,
+    tickStartedAt: number,
+    rendered: boolean,
+    source: HTMLVideoElement,
+  ): void {
+    const endedAt = clock();
+    const modelRan = t.hand.status === "ran" || t.face.status === "ran";
+    let latencyMs = Number.NaN;
+    let latencyUnavailable = false;
+    if (frame && modelRan && rendered) {
+      if (Number.isFinite(frame.frameTimeMs)) latencyMs = Math.max(0, endedAt - frame.frameTimeMs);
+      else latencyUnavailable = true;
+    }
+    const stats = render.getStats?.() ?? null;
+    timing.now = t.now;
+    timing.newFrame = t.newFrame;
+    timing.hand = t.hand;
+    timing.face = t.face;
+    timing.frameId = t.frameId;
+    timing.presentedFrames = frame ? frame.presentedFrames : 0;
+    timing.tickMs = Math.max(0, endedAt - tickStartedAt);
+    timing.rendered = rendered;
+    timing.pipelineLatencyMs = latencyMs;
+    timing.latencyUnavailable = latencyUnavailable;
+    timing.frameTimeOrigin = frame ? frame.frameTimeOrigin : null;
+    timing.videoTextureUploads = stats ? stats.videoTextureUploads : Number.NaN;
+    diagnostics.recordTick(timing, source.videoWidth, source.videoHeight);
   }
 
   function onFrame(): void {
@@ -1176,6 +1261,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       }
       tracking.resume();
       render.resume();
+      frameClock.start(nextVideo as VideoFrameCallbackSource);
       diagnostics.setCaptureState("active");
       publish({ phase: "running", compositeMayBeFrozen: false });
       requestFrame();
@@ -1196,6 +1282,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       // 15.3). `start` reloads the Active_Effect's models; the WASM fileset
       // stays cached in the Tracking_Engine.
       tracking.setActiveModels(NO_MODELS).then(refreshDelegates, () => undefined);
+      frameClock.stop();
       video = null;
       const stoppedAt = effectNow();
       resetEffects(stoppedAt);
@@ -1225,6 +1312,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
         // A failed tracking stage stays stopped until `retryTracking`.
         if (!trackingFailed) tracking.resume();
         render.resume();
+        if (video) frameClock.start(video as VideoFrameCallbackSource);
         resetTimingBaseline();
         diagnostics.setCaptureState("active");
         const resumedAt = effectNow();
@@ -1359,6 +1447,13 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       if (snapshot.phase === "disposed") return;
       diagnostics.setCameraSettings(settings);
     },
+    setLongTasksSupported(supported) {
+      diagnostics.setLongTasksSupported(supported);
+    },
+    recordLongTask(durationMs) {
+      diagnostics.recordLongTask(durationMs);
+    },
+
 
     dispatchFallback(id) {
       const phase = snapshot.phase;
@@ -1380,6 +1475,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       // Tracking_Engine; the engine owner releases the loaded models.
       supersedeLoads();
       faceWarm = false;
+      frameClock.stop();
       video = null;
       publish({ phase: "disposed", tracked: false, compositeMayBeFrozen: false, pausedNotice: false });
       listeners.clear();

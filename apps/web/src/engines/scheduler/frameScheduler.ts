@@ -95,6 +95,12 @@ export interface TickInput {
   readonly models: readonly TrackingModel[];
   readonly cadence: ModelCadence;
   readonly run: ModelRunner;
+  /**
+   * Video_Frame id from the Video_Frame_Clock (M4.3), or `null` when frame
+   * identity is unknown (no rVFC, or no frame observed yet). Passed through to
+   * the result for diagnostics only; it does not affect scheduling.
+   */
+  readonly frameId?: number | null;
 }
 
 /** Reused between ticks; valid until the next `tick` call. */
@@ -103,6 +109,8 @@ export interface TickResult {
   /** Clamped render delta for `Render_Engine.render` (Requirement 6.12). */
   readonly deltaMs: number;
   readonly newFrame: boolean;
+  /** `TickInput.frameId`, or `null` when unknown. */
+  readonly frameId: number | null;
   readonly hand: ModelTickOutcome;
   readonly face: ModelTickOutcome;
 }
@@ -184,6 +192,7 @@ interface MutableResult {
   now: number;
   deltaMs: number;
   newFrame: boolean;
+  frameId: number | null;
   readonly hand: MutableOutcome;
   readonly face: MutableOutcome;
 }
@@ -210,7 +219,7 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
   const maxSkips = options.maxConsecutiveSkips ?? FRAME_SCHEDULER.MAX_CONSECUTIVE_MODEL_SKIPS;
 
   const states: Record<TrackingModel, MutableModelState> = { hand: freshModelState(), face: freshModelState() };
-  const result: MutableResult = { now: 0, deltaMs: 0, newFrame: false, hand: createOutcome(), face: createOutcome() };
+  const result: MutableResult = { now: 0, deltaMs: 0, newFrame: false, frameId: null, hand: createOutcome(), face: createOutcome() };
   let previousTickAt: number | null = null;
 
   function setOutcome(model: TrackingModel, status: ModelTickStatus): void {
@@ -258,6 +267,7 @@ export function createFrameScheduler(options: FrameSchedulerOptions): FrameSched
       result.now = now;
       result.deltaMs = previousTickAt === null ? 0 : clampDeltaMs(now - previousTickAt);
       previousTickAt = now;
+      result.frameId = input.frameId ?? null;
 
       const handRequired = input.models.includes("hand");
       const faceRequired = input.models.includes("face");

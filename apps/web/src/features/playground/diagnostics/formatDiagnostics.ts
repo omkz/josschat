@@ -71,6 +71,27 @@ function formatInference(model: ModelDiagnostics): string {
   return `${model.inferenceMeanMs.toFixed(1)} ms mean, ${model.inferenceMaxMs.toFixed(1)} ms max`;
 }
 
+function formatMeanMax(mean: number | null, max: number | null): string {
+  if (mean === null || max === null) return NOT_MEASURED;
+  return `${mean.toFixed(1)} ms mean, ${max.toFixed(1)} ms max`;
+}
+
+function formatCount(value: number | null, windowLabel: string): string {
+  return value === null ? NOT_MEASURED : `${value} in the last ${windowLabel}`;
+}
+
+/** Frame_Time origin wording: presentation time understates latency (M4.3 design). */
+export const FRAME_TIME_ORIGIN_LABELS = Object.freeze({
+  capture: "from capture time",
+  presentation: "from presentation time (understates latency)",
+});
+
+function formatLatency(snapshot: DiagnosticsSnapshot): string {
+  const value = formatMeanMax(snapshot.pipelineLatencyMeanMs, snapshot.pipelineLatencyMaxMs);
+  if (value === NOT_MEASURED || snapshot.frameTimeOrigin === null) return value;
+  return `${value}, ${FRAME_TIME_ORIGIN_LABELS[snapshot.frameTimeOrigin]}`;
+}
+
 function formatCameraSettings(settings: CameraSettings | null): string {
   if (settings === null) return NOT_MEASURED;
   const size =
@@ -84,6 +105,16 @@ function modelRows(name: "hand" | "face", title: string, model: ModelDiagnostics
   return [
     { key: `${name}.required`, label: `${title} model`, value: model.required ? "used by this effect" : "not used by this effect" },
     { key: `${name}.trackingHz`, label: `${title} tracking rate`, value: orNotMeasured(model.trackingHz, "Hz") },
+    {
+      key: `${name}.usefulTrackingHz`,
+      label: `${title} tracking rate on new camera frames`,
+      value: orNotMeasured(model.usefulTrackingHz, "Hz"),
+    },
+    {
+      key: `${name}.redundantInference`,
+      label: `${title} repeated inference on the same frame`,
+      value: model.redundantInference === null ? NOT_MEASURED : String(model.redundantInference),
+    },
     { key: `${name}.inference`, label: `${title} inference time`, value: formatInference(model) },
     {
       key: `${name}.delegate`,
@@ -105,6 +136,7 @@ export function formatDiagnostics(snapshot: DiagnosticsSnapshot): DiagnosticsRow
   return [
     { key: "captureState", label: "Capture", value: CAPTURE_STATE_LABELS[snapshot.captureState] },
     { key: "window", label: "Rolling window", value: windowLabel },
+    { key: "tickRate", label: "Animation frame rate", value: orNotMeasured(snapshot.tickRate, "fps") },
     { key: "renderFps", label: "Render rate", value: orNotMeasured(snapshot.renderFps, "fps") },
     { key: "cameraFps", label: "Camera frame rate", value: orNotMeasured(snapshot.cameraFps, "fps") },
     {
@@ -112,6 +144,13 @@ export function formatDiagnostics(snapshot: DiagnosticsSnapshot): DiagnosticsRow
       label: "Dropped frames",
       value: snapshot.droppedFrames === null ? NOT_MEASURED : `${snapshot.droppedFrames} in the last ${windowLabel}`,
     },
+    { key: "unobservedFrames", label: "Camera frames not seen by the loop", value: formatCount(snapshot.unobservedFrames, windowLabel) },
+    { key: "tickTime", label: "Main-thread time per frame", value: formatMeanMax(snapshot.tickMeanMs, snapshot.tickMaxMs) },
+    { key: "pipelineLatency", label: "Pipeline latency", value: formatLatency(snapshot) },
+    { key: "latencyUnavailable", label: "Frames without a frame time", value: formatCount(snapshot.latencyUnavailable, windowLabel) },
+    { key: "longestRenderGap", label: "Longest gap between drawn frames", value: orNotMeasured(snapshot.longestRenderGapMs, "ms") },
+    { key: "longTasks", label: "Long tasks", value: formatCount(snapshot.longTasks, windowLabel) },
+    { key: "videoTextureUploads", label: "Camera texture uploads", value: formatCount(snapshot.videoTextureUploads, windowLabel) },
     ...modelRows("hand", "Hand", snapshot.hand),
     ...modelRows("face", "Face", snapshot.face),
     {

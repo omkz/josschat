@@ -19,11 +19,38 @@ const MEASURED: DiagnosticsSnapshot = {
   t: 5000,
   windowMs: 1000,
   captureState: "active",
+  tickRate: 60,
   renderFps: 58,
   cameraFps: 30,
   droppedFrames: 0,
-  hand: { required: true, trackingHz: 30, inferenceMeanMs: 6.5, inferenceMaxMs: 9, delegate: "gpu" },
-  face: { required: false, trackingHz: null, inferenceMeanMs: null, inferenceMaxMs: null, delegate: null },
+  unobservedFrames: 1,
+  tickMeanMs: 8.5,
+  tickMaxMs: 14,
+  pipelineLatencyMeanMs: 41,
+  pipelineLatencyMaxMs: 55,
+  latencyUnavailable: 0,
+  frameTimeOrigin: "capture",
+  longestRenderGapMs: 34,
+  longTasks: 0,
+  videoTextureUploads: 30,
+  hand: {
+    required: true,
+    trackingHz: 30,
+    usefulTrackingHz: 29,
+    redundantInference: 1,
+    inferenceMeanMs: 6.5,
+    inferenceMaxMs: 9,
+    delegate: "gpu",
+  },
+  face: {
+    required: false,
+    trackingHz: null,
+    usefulTrackingHz: null,
+    redundantInference: null,
+    inferenceMeanMs: null,
+    inferenceMaxMs: null,
+    delegate: null,
+  },
   cameraResolution: { width: 1280, height: 720 },
   cameraSettings: { width: 1280, height: 720, frameRate: null },
   qualityTier: "high",
@@ -68,7 +95,18 @@ describe("buildDiagnosticsExport", () => {
     expect(m.renderFps).toBeNull();
     expect(m.cameraFps).toBeNull();
     expect(m.droppedFrames).toBeNull();
-    expect(m.hand).toEqual({ required: false, trackingHz: null, inferenceMeanMs: null, inferenceMaxMs: null, delegate: null });
+    expect(m.hand).toEqual({
+      required: false,
+      trackingHz: null,
+      usefulTrackingHz: null,
+      redundantInference: null,
+      inferenceMeanMs: null,
+      inferenceMaxMs: null,
+      delegate: null,
+    });
+    for (const key of ["tickRate", "unobservedFrames", "tickMeanMs", "pipelineLatencyMeanMs", "latencyUnavailable", "longTasks"]) {
+      expect(m[key], key).toBeNull();
+    }
     expect(m.cameraResolution).toBeNull();
     expect(m.cameraSettings).toBeNull();
     expect(m.qualityTier).toBeNull();
@@ -77,18 +115,22 @@ describe("buildDiagnosticsExport", () => {
 
   it("serializes to JSON matching the documented shape at every level", () => {
     const parsed = JSON.parse(serializeDiagnosticsExport(buildDiagnosticsExport(MEASURED, HISTORY, CONTEXT)));
-    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.schemaVersion).toBe(2);
     expect(typeof parsed.exportedAt).toBe("string");
     expect(new Date(parsed.exportedAt).toISOString()).toBe(parsed.exportedAt);
     expect(parsed.measurements).toHaveLength(1);
     const m = parsed.measurements[0];
     expect(sortedKeys(m)).toEqual(
       [
-        "t", "captureState", "renderFps", "cameraFps", "droppedFrames", "hand", "face",
+        "t", "captureState", "tickRate", "renderFps", "cameraFps", "droppedFrames", "unobservedFrames",
+        "tickMeanMs", "tickMaxMs", "pipelineLatencyMeanMs", "pipelineLatencyMaxMs", "latencyUnavailable",
+        "frameTimeOrigin", "longestRenderGapMs", "longTasks", "videoTextureUploads", "hand", "face",
         "cameraResolution", "cameraSettings", "qualityTier", "qualityMode",
       ].sort(),
     );
-    const modelKeys = ["required", "trackingHz", "inferenceMeanMs", "inferenceMaxMs", "delegate"].sort();
+    const modelKeys = [
+      "required", "trackingHz", "usefulTrackingHz", "redundantInference", "inferenceMeanMs", "inferenceMaxMs", "delegate",
+    ].sort();
     expect(sortedKeys(m.hand)).toEqual(modelKeys);
     expect(sortedKeys(m.face)).toEqual(modelKeys);
     expect(sortedKeys(m.cameraResolution)).toEqual(["height", "width"]);

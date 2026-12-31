@@ -31,6 +31,7 @@ import {
   type OrchestratorRender,
   type OrchestratorTracking,
 } from "./orchestrator";
+import type { VideoFrameClock, VideoFrameInfo } from "../../engines/scheduler/videoFrameClock";
 
 /** Records `request`/`cancel` and runs callbacks only when the test flushes. */
 function createFrames() {
@@ -205,6 +206,8 @@ function setup(
     combo?: ComboHook;
     trackingEnabled?: boolean;
     deferLoads?: boolean;
+    videoFrameClock?: VideoFrameClock;
+    renderResult?: () => boolean;
   } = {},
 ) {
   let time = 1000;
@@ -227,9 +230,19 @@ function setup(
     activeEffect: options.activeEffect,
     combo: options.combo,
     trackingEnabled: options.trackingEnabled,
+    videoFrameClock: options.videoFrameClock,
   });
+  if (options.renderResult) {
+    const record = r.render.render.bind(r.render);
+    const renderResult = options.renderResult;
+    r.render.render = (input, deltaMs) => {
+      record(input, deltaMs);
+      return renderResult();
+    };
+  }
   return {
     orchestrator,
+    now: () => time,
     frames,
     tracking: t.calls,
     loadedModels: () => t.tracking.getLoadedModels(),
@@ -1061,7 +1074,9 @@ describe("diagnostics collection (12.1, 12.2, 12.4, 6.11, 6.14)", () => {
     const d = s.orchestrator.diagnostics.getSnapshot();
     expect(d.captureState).toBe("active");
     expect(d.renderFps).toBe(50);
-    expect(d.cameraFps).toBe(50);
+    expect(d.tickRate).toBe(50);
+    // M4.3: the fake video has no requestVideoFrameCallback, so the camera rate is "not measured".
+    expect(d.cameraFps).toBeNull();
     expect(d.hand.required).toBe(true);
     expect(d.hand.trackingHz).not.toBeNull();
     expect(d.face.required).toBe(false);
@@ -1431,3 +1446,109 @@ describe("Gesture_Mode (M3.2)", () => {
     expect(off.orchestrator.getSnapshot()).toMatchObject({ trackingEnabled: true, models: "idle" });
   });
 });
+
+
+/** Injected Video_Frame_Clock: `present` delivers one camera frame with the given Frame_Time. */
+function createFakeFrameClock() {
+  const info: { -readonly [K in keyof VideoFrameInfo]: VideoFrameInfo[K] } = {
+    frameId: 0,
+    presentedFrames: 0,
+    captureTimeMs: null,
+    presentationTimeMs: Number.NaN,
+    frameTimeMs: Number.NaN,
+    frameTimeOrigin: null,
+  };
+  const calls = { start: 0, stop: 0 };
+  let supported = false;
+  const clock: VideoFrameClock = {
+    get supported() {
+      return supported;
+    },
+    start() {
+      calls.start += 1;
+      supported = true;
+    },
+    stop() {
+      calls.stop += 1;
+      supported = false;
+      info.frameId = 0;
+      info.frameTimeOrigin = null;
+    },
+    latest: () => info,
+  };
+  return {
+    clock,
+    calls,
+    present(frameTimeMs: number) {
+      info.frameId += 1;
+      info.presentedFrames += 1;
+      info.captureTimeMs = null;
+      info.presentationTimeMs = frameTimeMs;
+      info.frameTimeMs = frameTimeMs;
+      info.frameTimeOrigin = "presentation";
+    },
+  };
+}
+
+describe("M4.3 frame identity and timings", () => {
+  it("starts the clock with the loop, stops it on pause, stop and dispose, and restarts it on resume", async () => {
+    const fake = createFakeFrameClock();
+    const s = setup({ videoFrameClock: fake.clock });
+    s.orchestrator.start(s.video.element);
+    expect(fake.calls.start).toBe(1);
+    s.setHidden(true);
+    expect(fake.calls.stop).toBe(1);
+    s.setHidden(false);
+    expect(fake.calls.start).toBe(2);
+    s.orchestrator.stop();
+    expect(fake.calls.stop).toBe(2);
+    s.orchestrator.dispose();
+    expect(fake.calls.stop).toBe(3);
+    await flushPromises();
+  });
+
+  it("does not start the clock while the page is hidden at start", () => {
+    const fake = createFakeFrameClock();
+    const s = setup({ videoFrameClock: fake.clock, hidden: true });
+    s.orchestrator.start(s.video.element);
+    expect(s.orchestrator.getSnapshot().phase).toBe("paused");
+    expect(fake.calls.start).toBe(0);
+  });
+
+  it("measures camera FPS from Video_Frames and latency from the Frame_Time", async () => {
+    const fake = createFakeFrameClock();
+    const s = setup({ videoFrameClock: fake.clock });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    // 50 Hz ticks and a 10 FPS camera: a frame every fifth tick, presented 10 ms before that tick.
+    for (let i = 0; i < 110; i++) {
+      if (i % 5 === 0) fake.present(s.now() + 20 - 10);
+      s.frame(20);
+    }
+    const d = s.orchestrator.diagnostics.getSnapshot();
+    expect(d.tickRate).toBe(50);
+    expect(d.cameraFps).toBe(10);
+    expect(d.unobservedFrames).toBe(0);
+    expect(d.frameTimeOrigin).toBe("presentation");
+    expect(d.pipelineLatencyMeanMs).not.toBeNull();
+    // The fake clock does not advance inside a tick: latency is 10 ms plus 20 ms per tick since the frame.
+    expect(d.pipelineLatencyMaxMs).toBeLessThanOrEqual(90);
+    expect(d.tickMeanMs).toBe(0);
+    // The M1 scheduler runs the hand at its 30 Hz cadence on every new currentTime value,
+    // faster than this camera, so some runs repeat a frame (no O1 gate yet).
+    expect(d.hand.redundantInference).toBeGreaterThan(0);
+    expect(d.hand.usefulTrackingHz).toBe(10);
+  });
+
+  it("keeps the Quality_Controller on the tick rate when the Render_Engine draws nothing", async () => {
+    const s = setup({ renderResult: () => false });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    for (let i = 0; i < 400; i++) s.frame(20);
+    const d = s.orchestrator.diagnostics.getSnapshot();
+    expect(d.renderFps).toBe(0);
+    expect(d.tickRate).toBe(50);
+    expect(s.orchestrator.getSnapshot().qualityTier).toBe("high");
+  });
+});
+

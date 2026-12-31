@@ -15,11 +15,38 @@ const MEASURED: DiagnosticsSnapshot = {
   t: 5000,
   windowMs: 1000,
   captureState: "active",
+  tickRate: 60,
   renderFps: 58,
   cameraFps: 30,
   droppedFrames: 0,
-  hand: { required: true, trackingHz: 15, inferenceMeanMs: 6.25, inferenceMaxMs: 11, delegate: "gpu" },
-  face: { required: false, trackingHz: null, inferenceMeanMs: null, inferenceMaxMs: null, delegate: "cpu" },
+  unobservedFrames: 0,
+  tickMeanMs: 8.25,
+  tickMaxMs: 14,
+  pipelineLatencyMeanMs: 41,
+  pipelineLatencyMaxMs: 55.5,
+  latencyUnavailable: 2,
+  frameTimeOrigin: "presentation",
+  longestRenderGapMs: 34,
+  longTasks: 0,
+  videoTextureUploads: 30,
+  hand: {
+    required: true,
+    trackingHz: 15,
+    usefulTrackingHz: 15,
+    redundantInference: 0,
+    inferenceMeanMs: 6.25,
+    inferenceMaxMs: 11,
+    delegate: "gpu",
+  },
+  face: {
+    required: false,
+    trackingHz: null,
+    usefulTrackingHz: null,
+    redundantInference: null,
+    inferenceMeanMs: null,
+    inferenceMaxMs: null,
+    delegate: "cpu",
+  },
   cameraResolution: { width: 640, height: 480 },
   cameraSettings: { width: 640, height: 480, frameRate: 30 },
   qualityTier: "reducedCadence",
@@ -47,6 +74,20 @@ describe("formatDiagnostics", () => {
     expect(valueOf(MEASURED, "cameraResolution")).toBe("640 × 480");
     expect(valueOf(MEASURED, "cameraSettings")).toBe("640 × 480, 30 fps");
     expect(valueOf(MEASURED, "qualityTier")).toBe("Reduced tracking cadence (automatic)");
+  });
+
+  it("formats the M4.3 values and names the latency origin", () => {
+    expect(valueOf(MEASURED, "tickRate")).toBe("60 fps");
+    expect(valueOf(MEASURED, "unobservedFrames")).toBe("0 in the last 1 s");
+    expect(valueOf(MEASURED, "tickTime")).toBe("8.3 ms mean, 14.0 ms max");
+    expect(valueOf(MEASURED, "pipelineLatency")).toBe("41.0 ms mean, 55.5 ms max, from presentation time (understates latency)");
+    expect(valueOf(MEASURED, "latencyUnavailable")).toBe("2 in the last 1 s");
+    expect(valueOf(MEASURED, "longestRenderGap")).toBe("34 ms");
+    expect(valueOf(MEASURED, "longTasks")).toBe("0 in the last 1 s");
+    expect(valueOf(MEASURED, "videoTextureUploads")).toBe("30 in the last 1 s");
+    expect(valueOf(MEASURED, "hand.usefulTrackingHz")).toBe("15 Hz");
+    expect(valueOf(MEASURED, "hand.redundantInference")).toBe("0");
+    expect(valueOf(MEASURED, "face.usefulTrackingHz")).toBe(NOT_MEASURED);
   });
 
   it("labels the delegate in use and an unused model's missing measurements", () => {

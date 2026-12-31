@@ -179,9 +179,16 @@ export interface RenderEngine extends Lifecycle<[HTMLCanvasElement, HTMLVideoEle
    * Draws one frame: clamps `deltaMs` to `RENDER_TIMING.MAX_DELTA_MS`, syncs
    * the frame size, updates every registered Effect visual and renders the
    * video background plus visuals. No-op unless `ready` (no GL calls while
-   * the context is lost).
+   * the context is lost). Returns true when a frame was drawn, false when
+   * nothing was drawn (M4.3: Render_FPS counts drawn frames only).
    */
-  render(input: RenderInput, deltaMs: number): void;
+  render(input: RenderInput, deltaMs: number): boolean;
+  /**
+   * Resource counters for diagnostics and leak checks (M4.3 Requirements 1.2,
+   * 7.4). Reused object, valid until the next call. GPU counts are `null`
+   * when the renderer exposes no `info` (test renderers).
+   */
+  getStats(): RenderEngineStats;
   /**
    * Registers an Effect visual module (task 18.x). When the engine holds a
    * scene, `visual.init` runs now; otherwise it runs at engine `init`.
@@ -229,6 +236,17 @@ export interface RenderEngine extends Lifecycle<[HTMLCanvasElement, HTMLVideoEle
    */
   init(canvas: HTMLCanvasElement, video: HTMLVideoElement): void;
 }
+
+export interface RenderEngineStats {
+  /** VideoTexture uploads since the engine was created (Three.js `onUpdate`). */
+  readonly videoTextureUploads: number;
+  readonly geometries: number | null;
+  readonly textures: number | null;
+  readonly programs: number | null;
+}
+
+/** `WebGLRenderer.info`, read only for diagnostics. */
+type RendererInfo = Partial<Pick<WebGLRenderer, "info">>;
 
 /** GPU objects created in `init`. Held together so dispose and restore can walk them. */
 interface SceneResources {
@@ -416,6 +434,10 @@ export function createRenderEngine(options: RenderEngineOptions = {}): RenderEng
     height: RENDER_SCENE.FALLBACK_FRAME_HEIGHT,
   };
   let compositeSize: CompositeSize = computeCompositeSize(frameSize, renderScale);
+  const stats = { videoTextureUploads: 0, geometries: null as number | null, textures: null as number | null, programs: null as number | null };
+  const countVideoTextureUpload = (): void => {
+    stats.videoTextureUploads += 1;
+  };
 
   function transition(event: RenderEngineEvent, nextError: RenderEngineError | null): void {
     const next = nextRenderEngineState(state, event);
@@ -541,13 +563,21 @@ export function createRenderEngine(options: RenderEngineOptions = {}): RenderEng
       };
     },
     render(input, deltaMs) {
-      if (!canIssueGLCalls(state) || !resources || !visualContext) return;
+      if (!canIssueGLCalls(state) || !resources || !visualContext) return false;
       const clampedDeltaMs = clampDeltaMs(deltaMs);
       syncFrameSizeInternal();
       for (const visual of visuals.values()) {
         if (initializedVisuals.has(visual.id)) visual.update(input, clampedDeltaMs, visualContext);
       }
       resources.renderer.render(resources.scene, resources.camera);
+      return true;
+    },
+    getStats() {
+      const info = (resources?.renderer as RendererInfo | undefined)?.info;
+      stats.geometries = info?.memory?.geometries ?? null;
+      stats.textures = info?.memory?.textures ?? null;
+      stats.programs = info?.programs?.length ?? null;
+      return stats;
     },
     addEffectVisual(visual) {
       if (state === "disposed") return;
@@ -608,6 +638,7 @@ export function createRenderEngine(options: RenderEngineOptions = {}): RenderEng
       const size = computeCompositeSize(frame, renderScale);
       try {
         resources = createSceneResources(canvas, video, size, createRenderer);
+        resources.videoTexture.onUpdate = countVideoTextureUpload;
         visualContext = {
           scene: resources.scene,
           camera: resources.camera,

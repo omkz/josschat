@@ -69,7 +69,7 @@ describe("diagnostics collector windows (12.1, 12.2)", () => {
     expect(snap.cameraResolution).toEqual({ width: 640, height: 480 });
   });
 
-  it("measures render FPS, camera FPS and per-model rate and inference time", () => {
+  it("measures render FPS and per-model rate and inference time; camera FPS needs frame identity (M4.3 R1.1)", () => {
     const s = setup();
     // 20 ms ticks; a new camera frame every other tick; the hand runs on new frames only.
     s.run(101, 20, (i) =>
@@ -77,14 +77,24 @@ describe("diagnostics collector windows (12.1, 12.2)", () => {
     );
     const snap = s.collector.getSnapshot();
     expect(snap.renderFps).toBe(50);
-    expect(snap.cameraFps).toBe(25);
+    expect(snap.tickRate).toBe(50);
+    // M4.3: without Video_Frame ids the camera rate is "not measured", never a tick count.
+    expect(snap.cameraFps).toBeNull();
     expect(snap.droppedFrames).toBe(0);
     expect(snap.hand.required).toBe(true);
     expect(snap.hand.trackingHz).toBe(25);
     // Hand runs at i = 52, 54, ..., 100: 13 of them (multiples of 4) take 4 ms, 12 take 8 ms.
     expect(snap.hand.inferenceMeanMs).toBeCloseTo((13 * 4 + 12 * 8) / 25, 9);
     expect(snap.hand.inferenceMaxMs).toBe(8);
-    expect(snap.face).toEqual({ required: false, trackingHz: null, inferenceMeanMs: null, inferenceMaxMs: null, delegate: null });
+    expect(snap.face).toEqual({
+      required: false,
+      trackingHz: null,
+      usefulTrackingHz: null,
+      redundantInference: null,
+      inferenceMeanMs: null,
+      inferenceMaxMs: null,
+      delegate: null,
+    });
   });
 
   it("reports a measured zero rate with no inference time when a required model never ran", () => {
@@ -229,5 +239,211 @@ describe("readCameraSettings", () => {
       },
     } as unknown as MediaStream;
     expect(readCameraSettings(throwing)).toBeNull();
+  });
+});
+
+describe("M4.3 measurement values (Requirement 1)", () => {
+  /** Ticks every `tickMs` with a camera delivering a frame every `frameEvery` ticks. */
+  function frameTicks(options: { ticks: number; tickMs: number; frameEvery: number; handEvery?: number; extra?: Partial<DiagnosticsTick> }) {
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    let frameId = 0;
+    let presented = 100;
+    for (let i = 0; i < options.ticks; i++) {
+      if (i > 0) time += options.tickMs;
+      const newFrame = i % options.frameEvery === 0;
+      if (newFrame) {
+        frameId += 1;
+        presented += 1;
+      }
+      const handRuns = options.handEvery === undefined ? newFrame : i % options.handEvery === 0;
+      collector.recordTick(
+        {
+          now: time,
+          newFrame,
+          frameId,
+          presentedFrames: presented,
+          hand: { status: handRuns ? "ran" : "not-due", durationMs: 3 },
+          face: { status: "not-required", durationMs: 0 },
+          ...options.extra,
+        },
+        640,
+        480,
+      );
+    }
+    return collector;
+  }
+
+  it("counts Camera_FPS from Video_Frames, not from ticks", () => {
+    // 60 Hz ticks, a 20 FPS camera: a new frame every third tick.
+    const snap = frameTicks({ ticks: 121, tickMs: 1000 / 60, frameEvery: 3 }).getSnapshot();
+    expect(snap.tickRate).toBeCloseTo(60, 0);
+    expect(snap.cameraFps).toBeCloseTo(20, 0);
+    expect(snap.unobservedFrames).toBe(0);
+  });
+
+  it("separates useful from redundant inference by frame id", () => {
+    // The hand runs on every tick, but a new frame only arrives every other tick.
+    const snap = frameTicks({ ticks: 101, tickMs: 20, frameEvery: 2, handEvery: 1 }).getSnapshot();
+    expect(snap.hand.trackingHz).toBe(50);
+    expect(snap.hand.usefulTrackingHz).toBe(25);
+    expect(snap.hand.redundantInference).toBe(25);
+  });
+
+  it("counts presented frames the loop never observed", () => {
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    // Every tick sees one new frame id, but presentedFrames advances by 2.
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      collector.recordTick(
+        { now: time, newFrame: true, frameId: i + 1, presentedFrames: 2 * i, hand: { status: "not-required", durationMs: 0 }, face: { status: "not-required", durationMs: 0 } },
+        640,
+        480,
+      );
+    }
+    const snap = collector.getSnapshot();
+    expect(snap.cameraFps).toBe(100);
+    expect(snap.unobservedFrames).toBe(50);
+  });
+
+  it("reports frame-based values as not measured unless every tick in the window is frame-known", () => {
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      // The first ticks precede the first rVFC callback (frame id 0).
+      const frameId = i < 30 ? 0 : i;
+      collector.recordTick(
+        { now: time, newFrame: true, frameId, presentedFrames: i, hand: { status: "ran", durationMs: 1 }, face: { status: "not-required", durationMs: 0 } },
+        640,
+        480,
+      );
+    }
+    let snap = collector.getSnapshot();
+    expect(snap.cameraFps).toBeNull();
+    expect(snap.hand.usefulTrackingHz).toBeNull();
+    expect(snap.latencyUnavailable).toBeNull();
+    expect(snap.hand.trackingHz).toBe(50);
+    for (let i = 61; i < 120; i++) {
+      time += 20;
+      collector.recordTick(
+        { now: time, newFrame: true, frameId: i, presentedFrames: i, hand: { status: "ran", durationMs: 1 }, face: { status: "not-required", durationMs: 0 } },
+        640,
+        480,
+      );
+    }
+    snap = collector.getSnapshot();
+    expect(snap.cameraFps).toBe(50);
+    expect(snap.hand.usefulTrackingHz).toBe(50);
+  });
+
+  it("measures tick time, latency, latency gaps and the Frame_Time origin", () => {
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      const missing = i % 10 === 0;
+      collector.recordTick(
+        {
+          now: time,
+          newFrame: true,
+          frameId: i + 1,
+          presentedFrames: i,
+          hand: { status: "ran", durationMs: 2 },
+          face: { status: "not-required", durationMs: 0 },
+          tickMs: i % 2 === 0 ? 4 : 6,
+          pipelineLatencyMs: missing ? Number.NaN : 30 + (i % 3),
+          latencyUnavailable: missing,
+          frameTimeOrigin: "capture",
+        },
+        640,
+        480,
+      );
+    }
+    const snap = collector.getSnapshot();
+    expect(snap.tickMeanMs).toBeCloseTo(5, 1);
+    expect(snap.tickMaxMs).toBe(6);
+    expect(snap.pipelineLatencyMaxMs).toBe(32);
+    expect(snap.pipelineLatencyMeanMs).toBeGreaterThanOrEqual(30);
+    expect(snap.latencyUnavailable).toBe(5);
+    expect(snap.frameTimeOrigin).toBe("capture");
+  });
+
+  it("separates drawn frames from ticks and measures the longest render gap", () => {
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      // Draws on 3 of every 4 ticks; tick 40 starts a 4-tick gap.
+      const rendered = i < 40 || i >= 44 ? i % 4 !== 3 : false;
+      collector.recordTick(
+        { now: time, newFrame: true, frameId: i + 1, presentedFrames: i, rendered, hand: { status: "not-required", durationMs: 0 }, face: { status: "not-required", durationMs: 0 } },
+        640,
+        480,
+      );
+    }
+    const snap = collector.getSnapshot();
+    expect(snap.tickRate).toBe(50);
+    expect(snap.renderFps).toBeLessThan(50);
+    // Last draw before the gap at tick 38, next at tick 44: 6 ticks.
+    expect(snap.longestRenderGapMs).toBe(120);
+  });
+
+  it("counts VideoTexture uploads only when reported on every tick", () => {
+    const withUploads = frameTicks({ ticks: 61, tickMs: 20, frameEvery: 2 });
+    expect(withUploads.getSnapshot().videoTextureUploads).toBeNull();
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      collector.recordTick(
+        { now: time, newFrame: true, videoTextureUploads: Math.floor(i / 2), hand: { status: "not-required", durationMs: 0 }, face: { status: "not-required", durationMs: 0 } },
+        640,
+        480,
+      );
+    }
+    expect(collector.getSnapshot().videoTextureUploads).toBe(25);
+  });
+
+  it("reports long tasks as null until supported, then counts them in the window", () => {
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      collector.recordTick({ now: time, newFrame: true, hand: { status: "not-required", durationMs: 0 }, face: { status: "not-required", durationMs: 0 } }, 640, 480);
+    }
+    collector.recordLongTask(80);
+    expect(collector.getSnapshot().longTasks).toBeNull();
+    collector.setLongTasksSupported(true);
+    expect(collector.getSnapshot().longTasks).toBe(0);
+    collector.recordLongTask(80);
+    collector.recordLongTask(120);
+    expect(collector.getSnapshot().longTasks).toBe(2);
+  });
+
+  it("forgets frame baselines on a window reset, so a restarted clock is not counted as a jump", () => {
+    let time = 0;
+    const collector = createDiagnosticsCollector({ now: () => time });
+    const tick = (frameId: number, presentedFrames: number) =>
+      collector.recordTick(
+        { now: time, newFrame: true, frameId, presentedFrames, hand: { status: "ran", durationMs: 1 }, face: { status: "not-required", durationMs: 0 } },
+        640,
+        480,
+      );
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      tick(i + 1, i);
+    }
+    collector.resetWindows();
+    time += 10_000;
+    // After resume the clock restarts at frame id 1 while presentedFrames kept counting.
+    for (let i = 0; i < 61; i++) {
+      if (i > 0) time += 20;
+      tick(i + 1, 500 + i);
+    }
+    const snap = collector.getSnapshot();
+    expect(snap.cameraFps).toBe(50);
+    expect(snap.hand.redundantInference).toBe(0);
   });
 });
