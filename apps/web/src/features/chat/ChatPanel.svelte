@@ -10,18 +10,19 @@
 
   interface Props {
     chat: TextChatSnapshot;
-    inMatch: boolean;
+    /** True only while the Match is connected; sending also needs an open channel. */
+    connected: boolean;
     onsend: (text: string) => ChatSendResult;
   }
 
-  let { chat, inMatch, onsend }: Props = $props();
+  let { chat, connected, onsend }: Props = $props();
   let draft = $state('');
   let notice = $state<string | null>(null);
   let listEl = $state<HTMLOListElement | null>(null);
   // The Match the draft belongs to; a change clears it.
   let draftMatchId: string | null = null;
 
-  const blockedReason = $derived(chatInputBlockedReason(inMatch, chat.status));
+  const blockedReason = $derived(chatInputBlockedReason(connected, chat.status));
   const remaining = $derived(MAX_CHAT_CODE_POINTS - codePointLength(draft));
 
   $effect.pre(() => {

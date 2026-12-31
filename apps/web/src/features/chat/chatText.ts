@@ -177,8 +177,8 @@ export const TEXT_CHAT_TEXT = Object.freeze({
 });
 
 /** Why the chat input is disabled, or `null` while it can be used. */
-export function chatInputBlockedReason(inMatch: boolean, status: 'unsupported' | 'waiting' | 'open' | 'closed'): string | null {
-  if (!inMatch) return TEXT_CHAT_TEXT.NO_MATCH;
+export function chatInputBlockedReason(connected: boolean, status: 'unsupported' | 'waiting' | 'open' | 'closed'): string | null {
+  if (!connected) return TEXT_CHAT_TEXT.NO_MATCH;
   switch (status) {
     case 'open':
       return null;

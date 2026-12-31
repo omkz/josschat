@@ -810,7 +810,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       return interaction?.throwFireball() ?? false;
     },
     sendChatMessage(text) {
-      if (disposed || textChat === null || state.match === null || textChatMatchId !== state.match.matchId) return 'not-open';
+      // Only in a connected Match with an open Chat_Channel (the session checks the channel).
+      if (disposed || state.kind !== 'connected' || textChat === null || state.match === null) return 'not-open';
+      if (textChatMatchId !== state.match.matchId) return 'not-open';
       return textChat.send(text);
     },
     throwFireballLocal() {
@@ -835,6 +837,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       disposeInteraction();
       disposeTextChat();
       disposed = true;
+      // The cached snapshot must not keep the last Match's messages.
+      snapshot = Object.freeze({ ...snapshot, textChat: IDLE_TEXT_CHAT });
+      snapshotKey = JSON.stringify(snapshot);
       queue.length = 0;
       for (const name of [...timerHandles.keys()]) cancelTimer(name);
       for (const abort of requests) abort.abort();

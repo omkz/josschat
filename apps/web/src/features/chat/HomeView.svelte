@@ -533,7 +533,7 @@
       {#if !guest && lobby.controller !== null}
         {@const chatController = lobby.controller}
         <!-- Text chat beside the video (M6.1), Tester_Mode only. -->
-        <ChatPanel chat={ui.textChat} inMatch={ui.inMatch} onsend={(text) => chatController.sendChatMessage(text)} />
+        <ChatPanel chat={ui.textChat} connected={ui.kind === 'connected'} onsend={(text) => chatController.sendChatMessage(text)} />
       {/if}
 
       <!--

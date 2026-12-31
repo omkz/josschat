@@ -443,7 +443,7 @@ describe("Home text chat panel (M6.1)", () => {
   it("is shown beside the video in Tester_Mode and sends through the controller", () => {
     const { lobby } = setup();
     expect(document.querySelector('[data-testid="text-chat"]')).not.toBeNull();
-    lobby.controller.publish(uiState({ inMatch: true, textChat: { status: "open", matchId: "match-aaaaaaaaaaaaaaaa", messages: [] } }));
+    lobby.controller.publish(uiState({ kind: "connected", inMatch: true, textChat: { status: "open", matchId: "match-aaaaaaaaaaaaaaaa", messages: [] } }));
     flushSync();
     const input = document.querySelector<HTMLTextAreaElement>('[data-testid="chat-input"]')!;
     expect(input.disabled).toBe(false);

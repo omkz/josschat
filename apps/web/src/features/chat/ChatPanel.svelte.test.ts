@@ -25,8 +25,8 @@ function chat(overrides: Partial<TextChatSnapshot> = {}): TextChatSnapshot {
   return { status: 'open', matchId: MATCH_A, messages: [], ...overrides };
 }
 
-function render(initial: { chat?: TextChatSnapshot; inMatch?: boolean; result?: ChatSendResult } = {}) {
-  const props = $state({ chat: initial.chat ?? chat(), inMatch: initial.inMatch ?? true });
+function render(initial: { chat?: TextChatSnapshot; connected?: boolean; result?: ChatSendResult } = {}) {
+  const props = $state({ chat: initial.chat ?? chat(), connected: initial.connected ?? true });
   let result: ChatSendResult = initial.result ?? 'sent';
   const onsend = vi.fn((_text: string) => result);
   mounted = mount(ChatPanel, {
@@ -35,8 +35,8 @@ function render(initial: { chat?: TextChatSnapshot; inMatch?: boolean; result?: 
       get chat() {
         return props.chat;
       },
-      get inMatch() {
-        return props.inMatch;
+      get connected() {
+        return props.connected;
       },
       onsend,
     },
@@ -131,13 +131,22 @@ describe('ChatPanel', () => {
     flushSync();
     expect(p.status()).toBe(TEXT_CHAT_TEXT.UNSUPPORTED);
     p.props.chat = chat({ status: 'open' });
-    p.props.inMatch = false;
+    p.props.connected = false;
     flushSync();
     expect(p.input().disabled).toBe(true);
     expect(p.status()).toBe(TEXT_CHAT_TEXT.NO_MATCH);
-    p.props.inMatch = true;
+    p.props.connected = true;
     flushSync();
     expect(p.input().disabled).toBe(false);
+  });
+
+  it('disables the input in a Match that is not connected, even with an open channel', () => {
+    const p = render({ chat: chat({ status: 'open' }), connected: false });
+    expect(p.input().disabled).toBe(true);
+    expect(p.status()).toBe(TEXT_CHAT_TEXT.NO_MATCH);
+    p.type('x');
+    p.key({});
+    expect(p.onsend).not.toHaveBeenCalled();
   });
 
   it('clears the draft and notice on a Match change', () => {

@@ -171,3 +171,43 @@ describe('text chat session: reconnects and late events', () => {
     expect(s.session.snapshot.status).toBe('unsupported');
   });
 });
+
+describe('text chat session regressions', () => {
+  it('accepts every message of a legitimate sender despite transit jitter (1010 ms apart, 150 ms then 30 ms)', () => {
+    let time = 0;
+    const session = createTextChatSession({ matchId: MATCH, onChange: () => undefined, now: () => time });
+    const channel = new MockChannel();
+    session.attach(asChannel(channel));
+    channel.open();
+    for (let i = 0; i < 6; i++) {
+      const sentAt = i * 1010;
+      time = sentAt + (i === 0 ? 150 : 30);
+      channel.deliver(frame(i + 1, `m${i + 1}`));
+    }
+    expect(session.snapshot.messages.map((m) => m.text)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+  });
+
+  it('still drops an inbound flood', () => {
+    let time = 0;
+    const log = vi.fn();
+    const session = createTextChatSession({ matchId: MATCH, onChange: () => undefined, now: () => time, log });
+    const channel = new MockChannel();
+    session.attach(asChannel(channel));
+    channel.open();
+    for (let i = 1; i <= 20; i++) {
+      time = i * 10;
+      channel.deliver(frame(i, `spam ${i}`));
+    }
+    expect(session.snapshot.messages).toHaveLength(CHAT_RATE_LIMIT.count);
+    expect(log).toHaveBeenCalledWith('rate-limited');
+  });
+
+  it('clears the history and snapshot on dispose', () => {
+    const s = setup();
+    s.channel.deliver(frame(1, 'private'));
+    expect(s.session.snapshot.messages).toHaveLength(1);
+    s.session.dispose();
+    expect(s.session.snapshot.messages).toEqual([]);
+    expect(s.session.snapshot.status).toBe('closed');
+  });
+});

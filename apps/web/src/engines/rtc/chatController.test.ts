@@ -698,3 +698,41 @@ describe('chat controller text chat (M6.1)', () => {
     expect(controller.snapshot.textChat.matchId).toBe(MATCH_B);
   });
 });
+
+describe('chat controller text chat regressions (M6.1)', () => {
+  const frameFor = (matchId: string, messageId: number, text: string) =>
+    serializeChatMessage({ v: CHAT_PROTOCOL_VERSION, type: 'chat', matchId, messageId, text });
+
+  it('sends only while the Match is connected, even with an open channel', () => {
+    const { controller, signaling, sessions } = setup();
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    const session = nth(sessions, 0);
+    const chat = new MockDataChannel(CHAT_CHANNEL_LABEL);
+    session.options.onDataChannel?.(chat.asChannel());
+    chat.open();
+    // Matched but not yet connected.
+    expect(controller.snapshot.kind).not.toBe('connected');
+    expect(controller.sendChatMessage('too early')).toBe('not-open');
+    expect(chat.sent).toEqual([]);
+    session.emitState({ kind: 'connected' });
+    expect(controller.sendChatMessage('now')).toBe('sent');
+    expect(chat.sent).toHaveLength(1);
+  });
+
+  it('clears the cached chat snapshot on dispose', () => {
+    const { controller, signaling, sessions } = setup();
+    controller.start();
+    signaling.receive(matched(MATCH_A));
+    const session = nth(sessions, 0);
+    session.emitState({ kind: 'connected' });
+    const chat = new MockDataChannel(CHAT_CHANNEL_LABEL);
+    session.options.onDataChannel?.(chat.asChannel());
+    chat.open();
+    chat.deliver(frameFor(MATCH_A, 1, 'private'));
+    expect(controller.snapshot.textChat.messages).toHaveLength(1);
+    controller.dispose();
+    expect(controller.snapshot.textChat.messages).toEqual([]);
+    expect(JSON.stringify(controller.snapshot)).not.toContain('private');
+  });
+});

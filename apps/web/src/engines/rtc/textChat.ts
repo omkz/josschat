@@ -33,8 +33,15 @@ import {
   type ChatParseError,
 } from '@josschat/shared';
 
-/** PROVISIONAL. At most `count` messages per `windowMs`, separately for sending and receiving. */
+/**
+ * PROVISIONAL. At most `count` messages per `windowMs` when sending. Receiving allows the
+ * same count per `windowMs - INBOUND_JITTER_MS`: transit-time differences can bring
+ * arrivals up to that much closer together than the sends, and a legitimate sender must
+ * never be dropped. An inbound flood is still capped.
+ */
 export const CHAT_RATE_LIMIT = Object.freeze({ count: 5, windowMs: 5000 });
+/** PROVISIONAL. Largest transit-time difference between messages the inbound limit absorbs. */
+export const INBOUND_JITTER_MS = 1000;
 /** Messages kept for display; older ones are dropped. */
 export const MAX_CHAT_HISTORY = 200;
 const MAX_MESSAGE_ID = 2 ** 31 - 1;
@@ -106,11 +113,11 @@ function statusOf(channel: RTCDataChannel): TextChatStatus {
 }
 
 /** Fixed-size ring of event times; admits an event when the oldest is outside the window. */
-function createRateRing() {
+function createRateRing(windowMs: number) {
   const times: number[] = new Array<number>(CHAT_RATE_LIMIT.count).fill(Number.NEGATIVE_INFINITY);
   let index = 0;
   return {
-    wouldAdmit: (at: number) => at - (times[index] ?? Number.NEGATIVE_INFINITY) >= CHAT_RATE_LIMIT.windowMs,
+    wouldAdmit: (at: number) => at - (times[index] ?? Number.NEGATIVE_INFINITY) >= windowMs,
     record(at: number) {
       times[index] = at;
       index = (index + 1) % CHAT_RATE_LIMIT.count;
@@ -123,8 +130,8 @@ export function createTextChatSession(options: TextChatSessionOptions): TextChat
   const now = options.now ?? (() => performance.now());
   const log = options.log ?? defaultLog;
   const logged = new Set<ChatDiscardReason>();
-  const outbound = createRateRing();
-  const inbound = createRateRing();
+  const outbound = createRateRing(CHAT_RATE_LIMIT.windowMs);
+  const inbound = createRateRing(CHAT_RATE_LIMIT.windowMs - INBOUND_JITTER_MS);
   let disposed = false;
   let attached: AttachedChannel | null = null;
   let status: TextChatStatus = 'waiting';
@@ -299,6 +306,10 @@ export function createTextChatSession(options: TextChatSessionOptions): TextChat
       if (disposed) return;
       release();
       disposed = true;
+      // Drop the history: nothing of the Match stays readable after disposal (no onChange).
+      messages = Object.freeze([]);
+      status = 'closed';
+      snapshot = Object.freeze({ status, matchId, messages });
     },
   };
 }
