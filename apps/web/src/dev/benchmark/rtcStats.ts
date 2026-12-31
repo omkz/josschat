@@ -55,6 +55,7 @@ export async function readOutgoingVideo(): Promise<OutgoingVideoStats | null> {
       if (stats.type !== "outbound-rtp" || stats.kind !== "video" || typeof stats.framesSent !== "number") return;
       if (best !== null && best.framesSent >= stats.framesSent) return;
       best = {
+        id: stats.id,
         framesSent: stats.framesSent,
         frameWidth: typeof stats.frameWidth === "number" ? stats.frameWidth : null,
         frameHeight: typeof stats.frameHeight === "number" ? stats.frameHeight : null,

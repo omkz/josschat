@@ -33,6 +33,8 @@ export const BENCHMARK_DEFAULTS = Object.freeze({
   PER_MINUTE_MIN_MS: 120_000,
   /** Extra time after the planned end before a run without ticks fails. */
   TIMEOUT_SLACK_MS: 15_000,
+  /** PROVISIONAL. Minimum hand inference frames with landmarks for a stability run to be valid. */
+  MIN_STABILITY_SAMPLES: 20,
 });
 
 export const BENCHMARK_RESULT_SCHEMA_VERSION = 1;
@@ -50,6 +52,8 @@ export interface BenchmarkOptions {
 export type BenchmarkTarget = Pick<PlaygroundOrchestrator, "setFrameTap" | "subscribe" | "getSnapshot" | "diagnostics">;
 
 export interface OutgoingVideoStats {
+  /** `RTCStats.id` of the outbound stream; a different id means a different stream. */
+  readonly id?: string;
   readonly framesSent: number;
   readonly frameWidth: number | null;
   readonly frameHeight: number | null;
@@ -158,6 +162,8 @@ export interface BenchmarkResult {
     readonly glEnd: GlCounts | null;
   };
   readonly rtc: { readonly framesPerSecond: number | null; readonly frameWidth: number | null; readonly frameHeight: number | null } | null;
+  /** Effects seen active during measurement; `null` outside the active-effects scenario. */
+  readonly effectsSeen: { readonly fireball: boolean; readonly shield: boolean; readonly ghost: boolean } | null;
   readonly perMinute: readonly PerMinute[] | null;
   readonly seriesGrowths: number;
 }
@@ -203,6 +209,27 @@ export function scenarioMismatch(scenario: BenchmarkScenario, sample: Pick<Frame
       if (!matchConnected) return "match needs a connected Match";
       return hand ? null : "match needs hand tracking with an active effect";
   }
+}
+
+/**
+ * Outgoing frame rate from two `outbound-rtp` readings, or the reason the pair
+ * cannot give one: a missing reading, another stream, a counter reset, a
+ * non-finite or non-increasing interval, or a non-finite rate.
+ */
+export function outgoingFrameRate(
+  start: OutgoingVideoStats | null,
+  end: OutgoingVideoStats | null,
+): { readonly fps: number } | { readonly reason: string } {
+  if (start === null || end === null) return { reason: "no outgoing video stats" };
+  if (start.id !== undefined && end.id !== undefined && start.id !== end.id) return { reason: "outgoing video stream changed" };
+  const counters = [start.framesSent, end.framesSent];
+  if (counters.some((n) => !Number.isFinite(n) || n < 0)) return { reason: "invalid outgoing frame counter" };
+  if (end.framesSent < start.framesSent) return { reason: "outgoing frame counter reset" };
+  const elapsed = end.timestamp - start.timestamp;
+  if (!Number.isFinite(elapsed) || elapsed <= 0) return { reason: "invalid outgoing stats interval" };
+  const fps = ((end.framesSent - start.framesSent) * 1000) / elapsed;
+  if (!Number.isFinite(fps) || fps < 0) return { reason: "invalid outgoing frame rate" };
+  return { fps };
 }
 
 function copyGl(stats: FrameTapSample["renderStats"]): GlCounts | null {
@@ -272,6 +299,7 @@ export function runBenchmark(target: BenchmarkTarget, env: BenchmarkEnvironment,
     };
     const stability = createStabilityAccumulator();
     const invalid = new Set<string>();
+    const effectsSeen = { fireball: false, shield: false, ghost: false };
 
     let phase: "waiting" | "warmup" | "measure" | "done" = "waiting";
     let warmupEndsAt = 0;
@@ -344,6 +372,14 @@ export function runBenchmark(target: BenchmarkTarget, env: BenchmarkEnvironment,
     function measure(sample: FrameTapSample): void {
       const t = sample.tick;
       const now = t.now;
+      if (options.scenario === "active-effects") {
+        const states = target.getSnapshot().effectStates;
+        if (states) {
+          if (states.fireball !== "idle" && states.fireball !== "cooldown") effectsSeen.fireball = true;
+          if (states.shield === "raised") effectsSeen.shield = true;
+          if (states.ghost === "transformed") effectsSeen.ghost = true;
+        }
+      }
       const second = bucket(now, 1000, seconds);
       const minute = perMinuteEnabled ? bucket(now, 60_000, minutes) : -1;
       counts.ticks += 1;
@@ -456,6 +492,9 @@ export function runBenchmark(target: BenchmarkTarget, env: BenchmarkEnvironment,
           phase = "warmup";
           warmupEndsAt = now + warmupMs;
         }
+        // The scenario must hold for the whole run, not only on the first tick.
+        const changed = scenarioMismatch(options.scenario, sample, env.rtc?.connected() ?? false);
+        if (changed !== null) invalid.add(`scenario changed: ${changed}`);
         if (phase === "warmup") {
           if (now < warmupEndsAt) {
             // Baselines for delta values, so the first measured tick has a predecessor.
@@ -518,13 +557,27 @@ export function runBenchmark(target: BenchmarkTarget, env: BenchmarkEnvironment,
       const snapshot = target.diagnostics.getSnapshot();
       let rtc: BenchmarkResult["rtc"] = null;
       if (options.scenario === "match") {
-        const elapsed = rtcStartStats && rtcEndStats ? rtcEndStats.timestamp - rtcStartStats.timestamp : 0;
+        const rate = outgoingFrameRate(rtcStartStats, rtcEndStats);
         rtc = {
-          framesPerSecond: rtcStartStats && rtcEndStats && elapsed > 0 ? ((rtcEndStats.framesSent - rtcStartStats.framesSent) * 1000) / elapsed : null,
+          framesPerSecond: "fps" in rate ? rate.fps : null,
           frameWidth: rtcEndStats?.frameWidth ?? null,
           frameHeight: rtcEndStats?.frameHeight ?? null,
         };
-        if (rtc.framesPerSecond === null) invalid.add("no outgoing video stats");
+        if ("reason" in rate) invalid.add(rate.reason);
+      }
+      if (options.scenario === "active-effects" && !effectsSeen.fireball && !effectsSeen.shield && !effectsSeen.ghost) {
+        invalid.add("no effect was active during measurement");
+      }
+      const stabilityMode = options.stability ?? null;
+      const handStability = stabilityMode === null ? null : narrowHand(stability.hand(frameWidth), stabilityMode);
+      if (handStability !== null) {
+        if (handStability.samples < BENCHMARK_DEFAULTS.MIN_STABILITY_SAMPLES) {
+          invalid.add(`insufficient landmark samples: ${handStability.samples} < ${BENCHMARK_DEFAULTS.MIN_STABILITY_SAMPLES}`);
+        } else if (stabilityMode === "still" && handStability.jitterRms === null) {
+          invalid.add("no Stationary_Jitter measured");
+        } else if (stabilityMode === "motion" && handStability.motionLagMs === null) {
+          invalid.add("hand moved too slowly for a Motion_Lag estimate");
+        }
       }
       const perMinute: PerMinute[] | null = perMinuteEnabled
         ? Array.from({ length: Math.min(minutes, Math.floor(measuredMs / 60_000)) }, (_, m) => ({
@@ -536,7 +589,6 @@ export function runBenchmark(target: BenchmarkTarget, env: BenchmarkEnvironment,
             tierChanges: perMinuteCounts.tierChanges[m]!,
           }))
         : null;
-      const stabilityMode = options.stability ?? null;
       return {
         schemaVersion: BENCHMARK_RESULT_SCHEMA_VERSION,
         kind: "josschat-benchmark",
@@ -596,11 +648,12 @@ export function runBenchmark(target: BenchmarkTarget, env: BenchmarkEnvironment,
         },
         longestRenderGapMs: longestRenderGap >= 0 ? longestRenderGap : null,
         stability: {
-          hand: stabilityMode === null ? null : narrowHand(stability.hand(frameWidth), stabilityMode),
+          hand: handStability,
           face: stabilityMode === "still" ? stability.face(frameWidth) : null,
         },
         memory: { heapUsedStartBytes: heapStart, heapUsedEndBytes: heapEnd, glStart, glEnd },
         rtc,
+        effectsSeen: options.scenario === "active-effects" ? { ...effectsSeen } : null,
         perMinute,
         seriesGrowths: allSeries.reduce((sum, s) => sum + s.growths, 0),
       };

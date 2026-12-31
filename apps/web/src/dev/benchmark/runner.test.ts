@@ -5,6 +5,7 @@ import type { VideoFrameInfo } from "../../engines/scheduler/videoFrameClock";
 import type { FrameTap, FrameTapSample, OrchestratorSnapshot } from "../../features/playground/orchestrator";
 import {
   BenchmarkSetupError,
+  outgoingFrameRate,
   runBenchmark,
   scenarioMismatch,
   type BenchmarkEnvironment,
@@ -20,6 +21,8 @@ interface TickSpec {
   presentedFrames?: number;
   rendered?: boolean;
   latencyMs?: number;
+  /** Hand landmarks for the stability sums; one point set for raw and smoothed. */
+  handAt?: { x: number; y: number };
   tier?: OrchestratorSnapshot["qualityTier"];
   newFrame?: boolean;
 }
@@ -82,7 +85,17 @@ function createTarget(initial: Partial<OrchestratorSnapshot> = {}) {
         rendered: spec.rendered ?? true,
         pipelineLatencyMs: spec.latencyMs ?? Number.NaN,
         latencyUnavailable: false,
-        hands: [],
+        hands: spec.handAt
+          ? [
+              {
+                handId: 1,
+                landmarks: Array.from({ length: 21 }, () => ({ ...spec.handAt!, z: 0 })),
+                smoothed: Array.from({ length: 21 }, () => ({ ...spec.handAt!, z: 0 })),
+                handedness: { categoryName: "Right", score: 1 },
+                lastSeenAt: now,
+              },
+            ]
+          : [],
         face: null,
         activeEffect: "gesture",
         qualityTier: spec.tier ?? "high",
@@ -264,5 +277,102 @@ describe("Benchmark_Runner", () => {
     expect(scenarioMismatch("face-hand", sample("ran", "not-due"), false)).toBeNull();
     expect(scenarioMismatch("match", sample("ran", "not-required"), false)).toMatch(/connected Match/);
     expect(scenarioMismatch("match", sample("ran", "not-required"), true)).toBeNull();
+  });
+});
+
+
+describe("Benchmark_Runner validation (before Task 3)", () => {
+  it("rejects a stability run with too few landmark samples, and accepts one with enough", async () => {
+    const few = createTarget();
+    const short = runBenchmark(few.target, createEnv().env, { scenario: "hand", runType: "device", stability: "still", warmupMs: 0, measureMs: 2000 });
+    // The hand is in view for only 10 inference frames.
+    for (let i = 0; i < 110; i++) few.tick(20, i < 10 ? { handAt: { x: 0.5, y: 0.5 } } : {});
+    const fewResult = await short;
+    expect(fewResult.valid).toBe(false);
+    expect(fewResult.invalidReasons.some((r) => r.startsWith("insufficient landmark samples"))).toBe(true);
+
+    const enough = createTarget();
+    const full = runBenchmark(enough.target, createEnv().env, { scenario: "hand", runType: "device", stability: "still", warmupMs: 0, measureMs: 2000 });
+    for (let i = 0; i < 110; i++) enough.tick(20, { handAt: { x: 0.5 + (i % 2) * 0.001, y: 0.5 } });
+    const ok = await full;
+    expect(ok.invalidReasons).toEqual([]);
+    expect(ok.stability.hand?.samples).toBeGreaterThanOrEqual(20);
+  });
+
+  it("rejects a motion run whose hand barely moved", async () => {
+    const t = createTarget();
+    const promise = runBenchmark(t.target, createEnv().env, { scenario: "hand", runType: "device", stability: "motion", warmupMs: 0, measureMs: 2000 });
+    for (let i = 0; i < 110; i++) t.tick(20, { handAt: { x: 0.5, y: 0.5 } });
+    expect((await promise).invalidReasons).toContain("hand moved too slowly for a Motion_Lag estimate");
+  });
+
+  it("marks a run invalid when the scenario stops matching during measurement", async () => {
+    const t = createTarget();
+    const promise = runBenchmark(t.target, createEnv().env, { scenario: "hand", runType: "device", warmupMs: 0, measureMs: 2000 });
+    // Ghost transforms halfway: the face model becomes required in a hand-only run.
+    for (let i = 0; i < 110; i++) t.tick(20, i < 50 ? {} : { face: "ran" });
+    const result = await promise;
+    expect(result.valid).toBe(false);
+    expect(result.invalidReasons.some((r) => r.startsWith("scenario changed: hand needs hand tracking only"))).toBe(true);
+  });
+
+  it("marks a Match run invalid when the Match disconnects during measurement", async () => {
+    const t = createTarget();
+    let connected = true;
+    const stats: OutgoingVideoStats[] = [
+      { framesSent: 100, frameWidth: 640, frameHeight: 480, timestamp: 1000 },
+      { framesSent: 160, frameWidth: 640, frameHeight: 480, timestamp: 3000 },
+    ];
+    const { env } = createEnv({ rtc: { connected: () => connected, outgoingVideo: async () => stats.shift() ?? null } });
+    const promise = runBenchmark(t.target, env, { scenario: "match", runType: "device", warmupMs: 0, measureMs: 2000 });
+    for (let i = 0; i < 110; i++) {
+      if (i === 60) connected = false;
+      t.tick(20);
+    }
+    expect((await promise).invalidReasons).toContain("scenario changed: match needs a connected Match");
+  });
+
+  it("requires an effect to be active during an active-effects run", async () => {
+    const idle = createTarget({ effectStates: { fireball: "idle", shield: "lowered", ghost: "neutral" } });
+    const none = runBenchmark(idle.target, createEnv().env, { scenario: "active-effects", runType: "device", warmupMs: 0, measureMs: 2000 });
+    for (let i = 0; i < 110; i++) idle.tick(20);
+    const noneResult = await none;
+    expect(noneResult.invalidReasons).toContain("no effect was active during measurement");
+    expect(noneResult.effectsSeen).toEqual({ fireball: false, shield: false, ghost: false });
+
+    const active = createTarget({ effectStates: { fireball: "idle", shield: "lowered", ghost: "neutral" } });
+    const run = runBenchmark(active.target, createEnv().env, { scenario: "active-effects", runType: "device", warmupMs: 0, measureMs: 2000 });
+    for (let i = 0; i < 110; i++) {
+      if (i === 30) active.publish({ effectStates: { fireball: "charging", shield: "lowered", ghost: "transformed" } });
+      if (i === 60) active.publish({ effectStates: { fireball: "idle", shield: "lowered", ghost: "neutral" } });
+      active.tick(20);
+    }
+    const result = await run;
+    expect(result.invalidReasons).toEqual([]);
+    expect(result.effectsSeen).toEqual({ fireball: true, shield: false, ghost: true });
+  });
+
+  it("rejects RTC counter resets, stream changes, invalid intervals and negative rates", async () => {
+    const at = (framesSent: number, timestamp: number, id?: string): OutgoingVideoStats => ({ id, framesSent, frameWidth: 640, frameHeight: 480, timestamp });
+    expect(outgoingFrameRate(at(100, 1000), at(160, 3000))).toEqual({ fps: 30 });
+    expect(outgoingFrameRate(at(100, 1000), at(100, 3000))).toEqual({ fps: 0 });
+    expect(outgoingFrameRate(null, at(160, 3000))).toEqual({ reason: "no outgoing video stats" });
+    expect(outgoingFrameRate(at(500, 1000), at(20, 3000))).toEqual({ reason: "outgoing frame counter reset" });
+    expect(outgoingFrameRate(at(100, 1000, "a"), at(160, 3000, "b"))).toEqual({ reason: "outgoing video stream changed" });
+    expect(outgoingFrameRate(at(100, 3000), at(160, 3000))).toEqual({ reason: "invalid outgoing stats interval" });
+    expect(outgoingFrameRate(at(100, 3000), at(160, 1000))).toEqual({ reason: "invalid outgoing stats interval" });
+    expect(outgoingFrameRate(at(100, 1000), at(160, Number.NaN))).toEqual({ reason: "invalid outgoing stats interval" });
+    expect(outgoingFrameRate(at(-5, 1000), at(160, 3000))).toEqual({ reason: "invalid outgoing frame counter" });
+    expect(outgoingFrameRate(at(100, 1000), at(Number.POSITIVE_INFINITY, 3000))).toEqual({ reason: "invalid outgoing frame counter" });
+
+    // End to end: a reset makes the Match run invalid with no frame rate reported.
+    const t = createTarget();
+    const stats = [at(500, 1000), at(20, 3000)];
+    const { env } = createEnv({ rtc: { connected: () => true, outgoingVideo: async () => stats.shift() ?? null } });
+    const promise = runBenchmark(t.target, env, { scenario: "match", runType: "device", warmupMs: 0, measureMs: 2000 });
+    for (let i = 0; i < 110; i++) t.tick(20);
+    const result = await promise;
+    expect(result.rtc?.framesPerSecond).toBeNull();
+    expect(result.invalidReasons).toContain("outgoing frame counter reset");
   });
 });
