@@ -21,6 +21,9 @@
     shouldUseImpactFireGl,
     type ImpactFireHub,
   } from '../../engines/render/impactFire';
+
+  /** Monotonic clock injected in tests; defaults to performance.now. */
+  export type NowFn = () => number;
   import { getSharedImpactFireHub } from './sharedImpactFire';
 
   interface Props {
@@ -30,9 +33,17 @@
     reducedMotion?: boolean;
     /** Injected in tests; defaults to the page-wide hub. */
     hub?: ImpactFireHub;
+    /** Monotonic clock in ms; defaults to `performance.now`. Injected in tests. */
+    now?: NowFn;
   }
 
-  let { onfinish, reducedMotion, hub }: Props = $props();
+  let { onfinish, reducedMotion, hub, now = () => performance.now() }: Props = $props();
+
+  /**
+   * Time of mount for elapsed-ms calculation when the GL surface is lost. `untrack`
+   * captures the initial `now` value without creating a reactive dependency on the prop.
+   */
+  const startMs = untrack(() => now());
 
   function cssColor(hex: number): string {
     return `#${hex.toString(16).padStart(6, '0')}`;
@@ -55,6 +66,18 @@
   // Per-Impact variation for the CSS look (the shader takes the same seed).
   const seed = Math.random();
   const cssVars = `--sway-ms: ${3200 + Math.round(seed * 1400)}ms; --drift-ms: ${4100 + Math.round((1 - seed) * 1500)}ms; --phase: ${-seed * 3}s;`;
+
+  // Elapsed time when WebGL became unavailable; used to fast-forward CSS animations so they
+  // continue from the right point in the envelope rather than restarting from zero.
+  let cssOffsetMs = $state(0);
+  // True when the burst period (< IMPACT_BURST_MS) has already passed at the fallback moment.
+  let burstOver = $state(false);
+
+  // Derived CSS offset variables: when WebGL is lost mid-impact, negative animation-delay
+  // fast-forwards the CSS fallback to the right point in the envelope. Using $derived here
+  // so the template re-renders once when cssOffsetMs is set.
+  const lifeDelay = $derived(`${-cssOffsetMs}ms`);
+  const burstDelay = $derived(burstOver ? '' : `${-cssOffsetMs}ms`);
 
   let rootEl = $state<HTMLElement | null>(null);
   let canvas = $state<HTMLCanvasElement | null>(null);
@@ -94,6 +117,9 @@
           ctx.drawImage(source, 0, 0, target.width, target.height);
         },
         unavailable() {
+          const elapsed = now() - startMs;
+          cssOffsetMs = elapsed;
+          burstOver = elapsed >= IMPACT_BURST_MS;
           mode = 'css';
         },
       });
@@ -133,8 +159,10 @@
   {#if mode === 'gl'}
     <canvas bind:this={canvas} width={IMPACT_FIRE_WIDTH_PX} height={IMPACT_FIRE_HEIGHT_PX}></canvas>
   {:else if mode === 'css'}
-    <div class="css-life">
-      <div class="css-burst"></div>
+    <div class="css-life" style="animation-delay: {lifeDelay}">
+      {#if !burstOver}
+        <div class="css-burst" style="animation-delay: {burstDelay}"></div>
+      {/if}
       <div class="css-flames">
         <div class="layer back"></div>
         <div class="layer front"></div>
