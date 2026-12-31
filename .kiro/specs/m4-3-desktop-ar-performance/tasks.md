@@ -27,12 +27,12 @@ Work happens on `staging`. Paths are under `apps/web/src`. Each task runs its ow
     - Update existing diagnostics tests only where camera FPS semantics change.
     - _Requirements: 1.1, 1.2, 1.4_
 
-- [ ] 2. Benchmark tooling (dev-only)
-  - [ ] 2.1 Frame tap
+- [x] 2. Benchmark tooling (dev-only)
+  - [x] 2.1 Frame tap
     - Add `setFrameTap` to the Orchestrator.
     - Tests: the object is reused, a throwing tap is removed without a loop error, and nothing extra runs without a tap.
     - _Requirements: 2.1, 6.1_
-  - [ ] 2.2 Benchmark_Runner
+  - [x] 2.2 Benchmark_Runner
     - Add `dev/benchmark/` with:
       - the full sample series and percentiles;
       - validity checks;
@@ -42,7 +42,7 @@ Work happens on `staging`. Paths are under `apps/web/src`. Each task runs its ow
     - DEV-guarded loading in `browserSession.ts`; RTC provider in `lobbySession.ts`.
     - Unit tests: series growth, percentiles and the 20-sample floor, validity, jitter and lag on known synthetic streams.
     - _Requirements: 2.1, 2.2, 2.4, 6.1, 7.5_
-  - [ ] 2.3 Boundary and synthetic specs
+  - [x] 2.3 Boundary and synthetic specs
     - Source test for `src/dev/` imports.
     - `e2e/perf/` with a `test:perf` script:
       - camera FPS within ±1 at 15, 20 and 30 FPS (fake device `fps=`, or a canvas camera fixture);

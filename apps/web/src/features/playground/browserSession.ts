@@ -89,6 +89,16 @@ export function createBrowserPlaygroundSession(options: BrowserSessionOptions): 
     stopLongTasks();
     unsubscribeLongTasks();
   });
+  // Dev-only benchmark tools (M4.3 design "Benchmark_Runner"). Guarded on the
+  // build mode, not only `DEV`: a `NODE_ENV=development` in the root `.env`
+  // makes `DEV` true in `vite build`, while `MODE` stays "production", so
+  // Vite drops this branch and its chunk. Unit tests (mode "test") never load it.
+  if (import.meta.env.DEV && import.meta.env.MODE === 'development') {
+    void import('../../dev/benchmark/install').then(
+      (tools) => tools.installBenchmark({ orchestrator, render }),
+      (cause: unknown) => console.error('Benchmark tools failed to load', cause),
+    );
+  }
   const session = createPlaygroundSession({
     engines: { camera, tracking, render, visuals, orchestrator },
     view: options.view,

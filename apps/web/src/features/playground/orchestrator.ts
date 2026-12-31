@@ -184,7 +184,7 @@ import {
   type DiagnosticsCollector,
   type DiagnosticsReader,
 } from "../../engines/diagnostics/diagnosticsCollector";
-import type { RenderEngine } from "../../engines/render/renderEngine";
+import type { RenderEngine, RenderEngineStats } from "../../engines/render/renderEngine";
 import type { RenderHand, RenderInput, RenderLandmark } from "../../engines/render/effectVisual";
 import { createFrameScheduler, type FrameScheduler, type TickResult } from "../../engines/scheduler/frameScheduler";
 import {
@@ -407,6 +407,39 @@ export interface ComboHook {
   blocked(): boolean;
 }
 
+/**
+ * Read-only per-tick data for the dev-only Benchmark_Runner (M4.3 design
+ * "Orchestrator and Render_Engine"). The object and everything in it are
+ * reused; valid only during `onTick`. A tap must copy what it needs and keep
+ * no reference after it returns. Landmarks are exposed for in-memory
+ * stability aggregates only and must never be stored or exported.
+ */
+export interface FrameTapSample {
+  readonly tick: TickResult;
+  /** Latest Video_Frame, or `null` without frame identity (no rVFC, or none observed yet). */
+  readonly frame: VideoFrameInfo | null;
+  /** Main-thread time of this tick, raw clock, ms. */
+  readonly tickMs: number;
+  readonly rendered: boolean;
+  /** Pipeline_Latency of this tick in ms, `NaN` when none. */
+  readonly pipelineLatencyMs: number;
+  readonly latencyUnavailable: boolean;
+  readonly hands: GestureInput["hands"];
+  readonly face: GestureInput["face"];
+  readonly activeEffect: ActiveEffectId;
+  readonly qualityTier: QualityTierName;
+  readonly qualityMode: QualityMode;
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+  readonly renderStats: RenderEngineStats | null;
+}
+
+export interface FrameTap {
+  onTick(sample: FrameTapSample): void;
+  /** Called once when the tap is removed because `onTick` threw. */
+  onRemoved?(cause: unknown): void;
+}
+
 export interface PlaygroundOrchestrator {
   getSnapshot(): OrchestratorSnapshot;
   subscribe(listener: OrchestratorListener): () => void;
@@ -499,7 +532,12 @@ export interface PlaygroundOrchestrator {
   setLongTasksSupported(supported: boolean): void;
   /** Records one Long Tasks API entry. */
   recordLongTask(durationMs: number): void;
-
+  /**
+   * Dev-only per-tick hook (M4.3). `null` removes it. A tap that throws is
+   * removed and never reaches the loop error paths. In production no tap is
+   * ever set, so the cost is one null check per tick.
+   */
+  setFrameTap(tap: FrameTap | null): void;
   /** Cancels the frame and turns every method into a no-op. Does not dispose the engines. */
   dispose(): void;
 }
@@ -655,6 +693,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
 
   const scheduler: FrameScheduler = createFrameScheduler({ now: effectNow });
   const frameClock: VideoFrameClock = options.videoFrameClock ?? createVideoFrameClock();
+  let frameTap: FrameTap | null = null;
   const diagnostics: DiagnosticsCollector = createDiagnosticsCollector({ now: effectNow });
   let activeEffect: ActiveEffectId = options.activeEffect ?? DEFAULT_ACTIVE_EFFECT;
   const listeners = new Set<OrchestratorListener>();
@@ -1166,11 +1205,11 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     applyQualityTier(now);
 
     const rendered = render.render(buildRenderInput(now, face, hands), t.deltaMs) !== false;
-    recordTiming(t, frame, tickStartedAt, rendered, source);
+    recordTiming(t, frame, tickStartedAt, rendered, source, hands, face);
     publish({ tracked: activeEffect === "ghost" ? face !== null : hands.length > 0, ...effectStatePatch(now) });
   }
 
-  // Reused per tick: the collector input (M4.3).
+  // Reused per tick: the collector input and the frame-tap sample (M4.3).
   const timing = {
     now: 0,
     newFrame: false,
@@ -1185,8 +1224,26 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     frameTimeOrigin: null as VideoFrameInfo["frameTimeOrigin"],
     videoTextureUploads: Number.NaN,
   };
+  const tapSample = {
+    tick: null as unknown as TickResult,
+    frame: null as VideoFrameInfo | null,
+    tickMs: 0,
+    rendered: true,
+    pipelineLatencyMs: Number.NaN,
+    latencyUnavailable: false,
+    hands: NO_HANDS,
+    face: null as GestureInput["face"],
+    activeEffect,
+    qualityTier: getQualityTier(quality).name,
+    qualityMode: quality.mode as QualityMode,
+    frameWidth: 0,
+    frameHeight: 0,
+    renderStats: null as RenderEngineStats | null,
+  };
+
   /**
-   * Per-tick timings for the Diagnostics_Collector (M4.3 design). Pipeline_Latency is the difference of two raw `performance.now()`
+   * Per-tick timings for the Diagnostics_Collector and the frame tap (M4.3
+   * design). Pipeline_Latency is the difference of two raw `performance.now()`
    * times, so it needs no effect-time conversion; the frame clock restarts on
    * resume, so a sample never spans the Paused_State.
    */
@@ -1196,6 +1253,8 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     tickStartedAt: number,
     rendered: boolean,
     source: HTMLVideoElement,
+    hands: GestureInput["hands"],
+    face: GestureInput["face"],
   ): void {
     const endedAt = clock();
     const modelRan = t.hand.status === "ran" || t.face.status === "ran";
@@ -1219,7 +1278,35 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     timing.frameTimeOrigin = frame ? frame.frameTimeOrigin : null;
     timing.videoTextureUploads = stats ? stats.videoTextureUploads : Number.NaN;
     diagnostics.recordTick(timing, source.videoWidth, source.videoHeight);
+    if (frameTap === null) return;
+    tapSample.tick = t;
+    tapSample.frame = frame;
+    tapSample.tickMs = timing.tickMs;
+    tapSample.rendered = rendered;
+    tapSample.pipelineLatencyMs = latencyMs;
+    tapSample.latencyUnavailable = latencyUnavailable;
+    tapSample.hands = hands;
+    tapSample.face = face;
+    tapSample.activeEffect = activeEffect;
+    tapSample.qualityTier = getQualityTier(quality).name;
+    tapSample.qualityMode = quality.mode;
+    tapSample.frameWidth = source.videoWidth;
+    tapSample.frameHeight = source.videoHeight;
+    tapSample.renderStats = stats;
+    const tap = frameTap;
+    try {
+      tap.onTick(tapSample);
+    } catch (cause: unknown) {
+      // A failing dev tap is removed; it never reaches the loop error paths.
+      if (frameTap === tap) frameTap = null;
+      try {
+        tap.onRemoved?.(cause);
+      } catch {
+        // Ignored: the tap is already removed.
+      }
+    }
   }
+
 
   function onFrame(): void {
     frameHandle = null;
@@ -1453,7 +1540,9 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
     recordLongTask(durationMs) {
       diagnostics.recordLongTask(durationMs);
     },
-
+    setFrameTap(tap) {
+      frameTap = snapshot.phase === "disposed" ? null : tap;
+    },
 
     dispatchFallback(id) {
       const phase = snapshot.phase;
@@ -1476,6 +1565,7 @@ export function createPlaygroundOrchestrator(options: PlaygroundOrchestratorOpti
       supersedeLoads();
       faceWarm = false;
       frameClock.stop();
+      frameTap = null;
       video = null;
       publish({ phase: "disposed", tracked: false, compositeMayBeFrozen: false, pausedNotice: false });
       listeners.clear();

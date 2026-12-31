@@ -30,6 +30,7 @@ import {
   type ComboHook,
   type OrchestratorRender,
   type OrchestratorTracking,
+  type FrameTapSample,
 } from "./orchestrator";
 import type { VideoFrameClock, VideoFrameInfo } from "../../engines/scheduler/videoFrameClock";
 
@@ -1552,3 +1553,61 @@ describe("M4.3 frame identity and timings", () => {
   });
 });
 
+describe("M4.3 frame tap", () => {
+  it("calls the tap once per tick with one reused sample, and stops after removal", async () => {
+    const s = setup();
+    const samples: FrameTapSample[] = [];
+    const nows: number[] = [];
+    s.orchestrator.setFrameTap({
+      onTick(sample) {
+        samples.push(sample);
+        nows.push(sample.tick.now);
+      },
+    });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.frame(20);
+    s.frame(20);
+    expect(samples).toHaveLength(2);
+    expect(samples[0]).toBe(samples[1]);
+    expect(nows[1]! - nows[0]!).toBe(20);
+    expect(samples[0]!.frame).toBeNull();
+    expect(samples[0]!.activeEffect).toBe(s.orchestrator.getSnapshot().activeEffect);
+    s.orchestrator.setFrameTap(null);
+    s.frame(20);
+    expect(samples).toHaveLength(2);
+  });
+
+  it("removes a throwing tap without entering an error phase", async () => {
+    const s = setup();
+    let removedWith: unknown = null;
+    let calls = 0;
+    s.orchestrator.setFrameTap({
+      onTick() {
+        calls += 1;
+        throw new Error("tap failed");
+      },
+      onRemoved(cause) {
+        removedWith = cause;
+      },
+    });
+    s.orchestrator.start(s.video.element);
+    await flushPromises();
+    s.frame(20);
+    s.frame(20);
+    expect(calls).toBe(1);
+    expect(removedWith).toBeInstanceOf(Error);
+    expect(s.orchestrator.getSnapshot().phase).toBe("running");
+    expect(s.orchestrator.getSnapshot().error).toBeNull();
+    expect(s.frames.pendingCount).toBe(1);
+  });
+
+  it("ignores a tap set after dispose", () => {
+    const s = setup();
+    s.orchestrator.dispose();
+    let calls = 0;
+    s.orchestrator.setFrameTap({ onTick: () => void (calls += 1) });
+    s.frame(20);
+    expect(calls).toBe(0);
+  });
+});

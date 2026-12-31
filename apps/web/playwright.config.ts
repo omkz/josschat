@@ -47,7 +47,8 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium-fake-camera',
-      testIgnore: 'm2/**',
+      // M4.3 synthetic performance specs run only through `test:perf` (playwright.perf.config.ts).
+      testIgnore: ['m2/**', 'perf/**'],
       use: {
         ...devices['Desktop Chrome'],
         // Full Chromium (new headless mode) instead of the headless shell: the
