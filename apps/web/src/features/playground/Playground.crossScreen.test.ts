@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as audioEngine from '../../engines/audio/fireballAudio';
 /**
  * Playground cross-screen Fireball demo (local only): availability without a
  * partner, flights between the two panels, cleanup, combo release, the second
@@ -72,6 +73,7 @@ afterEach(() => {
   if (app) unmount(app);
   app = null;
   document.body.innerHTML = '';
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -196,18 +198,18 @@ describe('Playground cross-screen demo', () => {
     expect(source).not.toMatch(/fetch\(|WebSocket|RTCPeerConnection|RTCDataChannel/);
   });
 });
+async function startCamera(): Promise<void> {
+  button('Start camera').click();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  flushSync();
+}
+
 describe('Playground Fireball Impact (M7.1)', () => {
   const impactsIn = (selector: string): Element[] => [
     ...target.querySelectorAll(`${selector} [data-testid="fireball-impact"]`),
   ];
   const partnerImpacts = () => impactsIn('.partner-cell');
   const localImpacts = () => impactsIn('section.preview');
-  async function startCamera(): Promise<void> {
-    button('Start camera').click();
-    for (let i = 0; i < 10; i++) await Promise.resolve();
-    flushSync();
-  }
-
   it('lands an outgoing throw on the second panel only after the flight, for 2.5 s', () => {
     mountPlayground();
     button(THROW_FIREBALL_LABEL).click();
@@ -305,4 +307,34 @@ describe('Playground Fireball Impact (M7.1)', () => {
     flushSync();
     expect((partnerImpacts()[0] as HTMLElement | undefined)?.dataset['mode']).toBe('reduced');
   });
+});
+
+it('uses flight events even with reduced motion and never replays on toggle or camera stop', async () => {
+  const audio = audioEngine.createFireballAudio();
+  vi.spyOn(audioEngine, 'createFireballAudio').mockReturnValueOnce(audio);
+  const land = vi.spyOn(audio, 'land');
+  const flight = vi.spyOn(audio, 'flight');
+  const enable = vi.spyOn(audio, 'setEnabled');
+  mountPlayground(true);
+  await startCamera();
+  button(THROW_FIREBALL_LABEL).click();
+  button(RECEIVE_FIREBALL_LABEL).click();
+  flushSync();
+  expect(flight.mock.calls).toEqual([['outgoing', true], ['incoming', true]]);
+  vi.advanceTimersByTime(FIREBALL_FLIGHT_MS);
+  flushSync();
+  expect(land.mock.calls).toEqual([['outgoing'], ['incoming']]);
+  button('Sound effects: on').click();
+  flushSync();
+  expect(enable).toHaveBeenLastCalledWith(false);
+  button('Sound effects: off').click();
+  flushSync();
+  expect(enable).toHaveBeenLastCalledWith(true);
+  button(THROW_FIREBALL_LABEL).click();
+  flushSync();
+  button('Stop camera').click();
+  flushSync();
+  vi.advanceTimersByTime(IMPACT_TOTAL_MS);
+  flushSync();
+  expect(land).toHaveBeenCalledTimes(2);
 });

@@ -4,6 +4,7 @@
   // UI-meaningful facts into runes and disposes the session on unmount and on
   // pagehide. Engines, frames, landmarks and effect state stay outside
   // reactive state.
+  import { createFireballSound } from '../chat/fireballSound.svelte';
   import ImpactMedia from '../chat/ImpactMedia.svelte';
   import { tick, untrack } from 'svelte';
   import { VIEW_PATHS } from '../../view';
@@ -258,9 +259,15 @@
   // Camera stop and the Paused_State cancel pending flights without landing them and end
   // running Impacts (M7.1 safeguards).
   const flightsHalted = $derived(cameraState !== 'active' || loop.phase === 'paused');
+  const sound = createFireballSound(() => ({
+    scope: loop.phase === 'paused' || loop.phase === 'disposed' ? null : 'local',
+    flights,
+    landed: { outgoing: partnerLandedKey, incoming: localLandedKey },
+  }));
   $effect(() => {
     if (!flightsHalted) return;
     untrack(() => {
+      sound.stop();
       localThrow.cancel();
       partnerImpact = null;
       localImpact = null;
@@ -437,6 +444,9 @@
     <section class="panel" aria-labelledby="effect-heading">
       <h2 id="effect-heading">Effect</h2>
       <EffectPicker activeEffect={loop.activeEffect} onselect={selectEffect} />
+      <button type="button" class="switch" role="switch" aria-checked={sound.enabled} onclick={sound.toggle}>
+        Sound effects<span aria-hidden="true">: {sound.enabled ? 'on' : 'off'}</span>
+      </button>
     </section>
     <section class="panel" aria-labelledby="face-filter-heading">
       <h2 id="face-filter-heading">Face filter</h2>

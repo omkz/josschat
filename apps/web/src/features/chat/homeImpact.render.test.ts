@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as audioEngine from '../../engines/audio/fireballAudio';
 /**
  * Home_View Fireball Impact wiring (M7.1 Requirements 1.1, 1.4, 1.5, 4.1) with a mock
  * controller: landed keys mount one Impact per panel, once per key.
@@ -153,4 +154,36 @@ describe('Home_View Fireball Impact', () => {
     flushSync();
     expect(impacts()).toHaveLength(0);
   });
+});
+
+it('plays both directions once across mute, CSS fallback and reconnect, scoping reused ids by Match', () => {
+  const audio = audioEngine.createFireballAudio();
+  vi.spyOn(audioEngine, 'createFireballAudio').mockReturnValue(audio);
+  const flight = vi.spyOn(audio, 'flight');
+  const land = vi.spyOn(audio, 'land');
+  const stop = vi.spyOn(audio, 'stopAll');
+  const { publishKeys } = setup();
+  const empty = { outgoing: null, incoming: null };
+  const media = { ...uiState().media, matchId: 'm_a', muted: true };
+  const interaction = { ...uiState().interaction, outgoing: 1, incoming: 1 };
+  publishKeys(empty, { media, interaction });
+  publishKeys(empty, { media: { ...media, muted: false }, interaction });
+  expect(flight.mock.calls).toEqual([['outgoing', true], ['incoming', true]]);
+  const landed = { outgoing: 'm_a:1', incoming: 'm_a:1' };
+  publishKeys(landed, { media });
+  expect(impacts()[0]?.getAttribute('data-mode')).toBe('css');
+  publishKeys(landed, { media, label: 'Updated' });
+  expect(land.mock.calls).toEqual([['outgoing'], ['incoming']]);
+  publishKeys(landed, { media, interaction: { ...interaction, outgoing: 2, incoming: null } });
+  stop.mockClear();
+  publishKeys(empty, { kind: 'reconnecting', media });
+  expect(stop).toHaveBeenCalled();
+  publishKeys(landed, { media, interaction: { ...interaction, outgoing: 2, incoming: null } });
+  publishKeys({ ...landed, outgoing: 'm_a:2' }, { media });
+  expect(land).toHaveBeenCalledTimes(2);
+  expect(flight.mock.calls.filter(([, active]) => active)).toHaveLength(3);
+  const next = { ...media, matchId: 'm_b' };
+  publishKeys(empty, { media: next, interaction });
+  publishKeys({ outgoing: 'm_b:1', incoming: 'm_b:1' }, { media: next });
+  expect(land).toHaveBeenCalledTimes(4);
 });

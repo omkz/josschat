@@ -16,6 +16,7 @@
   the Login_View; every chat control is unavailable.
 -->
 <script lang="ts">
+  import { createFireballSound } from './fireballSound.svelte';
   import ImpactMedia from './ImpactMedia.svelte';
   import ChatPanel from './ChatPanel.svelte';
   import { IDLE_TEXT_CHAT } from '../../engines/rtc/textChat';
@@ -279,6 +280,7 @@
   function disposeLobby(): void {
     if (disposed) return;
     disposed = true;
+    sound.stop();
     // Controller first (peer, socket, outgoing tracks), then camera, tracking and GPU objects.
     lobby.controller?.dispose();
     lobby.playground.dispose();
@@ -369,6 +371,11 @@
   // Camera stop and the Paused_State cancel pending flights without landing them and end
   // running Impacts (M7.1 safeguards).
   const flightsHalted = $derived(cameraState !== 'active' || loop.phase === 'paused');
+  const sound = createFireballSound(() => ({
+    scope: flightsHalted || loop.phase === 'disposed' ? null : connected ? ui.media.matchId : ui.inMatch ? null : 'local',
+    flights: ui.interaction,
+    landed: ui.impactKeys,
+  }));
   $effect(() => {
     if (!flightsHalted) return;
     untrack(() => {
@@ -654,6 +661,9 @@
           </button>
         </div>
 
+        <button type="button" class="switch" role="switch" aria-checked={sound.enabled} onclick={sound.toggle}>
+          Sound effects<span aria-hidden="true">: {sound.enabled ? 'on' : 'off'}</span>
+        </button>
         <!-- Tester-only sections: Privacy_Mode and account (M2.5 R7.4). -->
         {#if !guest}
           <section class="group" aria-labelledby="privacy-heading">

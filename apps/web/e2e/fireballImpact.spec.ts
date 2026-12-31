@@ -141,3 +141,41 @@ test('the WebGL shockwave stays circular on wide and narrow panels and clears by
     expect(Math.max(...clear)).toBe(0);
   }
 });
+
+test('local Fireball audio decodes once and schedules the landing pair together', async ({ page }) => {
+  await page.addInitScript(() => {
+    const log = { decoded: 0, starts: [] as number[] };
+    Object.assign(window, { fireballLog: log });
+    const decode = AudioContext.prototype.decodeAudioData;
+    AudioContext.prototype.decodeAudioData = async function (data) {
+      const buffer = await decode.call(this, data);
+      log.decoded++;
+      return buffer;
+    };
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (when, ...args) {
+      log.starts.push(when ?? 0);
+      start.call(this, when, ...args);
+    };
+  });
+  await openPlaygroundWithCamera(page);
+  const log = () => page.evaluate(() =>
+    (window as unknown as { fireballLog: { decoded: number; starts: number[] } }).fireballLog);
+  await expect.poll(async () => (await log()).decoded).toBe(3);
+  await page.getByRole('button', { name: 'Throw Fireball', exact: true }).click();
+  await expect.poll(async () => (await log()).starts.length).toBe(3);
+  const { starts } = await log();
+  expect(starts[1]).toBeGreaterThan(starts[0]!);
+  expect(starts[2]).toBe(starts[1]);
+  const toggle = page.getByRole('switch', { name: 'Sound effects' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await page.getByRole('button', { name: 'Receive Fireball', exact: true }).click();
+  await expect(page.locator('section.preview [data-testid="fireball-impact"]')).toHaveCount(1);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  expect(await log()).toEqual({ decoded: 3, starts });
+  await toggle.click();
+  await page.reload();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+});
